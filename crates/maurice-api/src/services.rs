@@ -1316,12 +1316,12 @@ impl Services for ServicesSvc {
         let Some(svc) = owned.service.into_option() else {
             return Err(invalid("service is required"));
         };
-        let project_name = if req.project.is_empty() {
-            "default".to_string()
-        } else {
-            req.project.to_string()
-        };
-        if !maurice_core::validate::is_dns_label(&project_name) {
+        // Empty: keep an existing service's project, `default` for a new one.
+        let requested_project = (!req.project.is_empty()).then(|| req.project.to_string());
+        if requested_project
+            .as_deref()
+            .is_some_and(|p| !maurice_core::validate::is_dns_label(p))
+        {
             return Err(invalid("project must be a DNS label"));
         }
         // Environment: the request, the definition, or the one an existing service of
@@ -1364,9 +1364,18 @@ impl Services for ServicesSvc {
             .iter()
             .find(|s| s.service.name == svc.name && s.service.environment_id == environment_id);
         let service_id = existing.map(|s| s.service.id).unwrap_or_else(Uuid::now_v7);
+        let project_name = requested_project
+            .clone()
+            .or_else(|| existing.map(|s| s.project.name.clone()))
+            .unwrap_or_else(|| "default".to_string());
+        // A different project for an existing service moves it there (units, volumes and
+        // data stay: they are named after the environment and the service).
+        let moved_from = existing
+            .filter(|s| s.project.name != project_name)
+            .map(|s| s.project.name.clone());
         let project_id = match existing {
-            Some(s) => s.project.id,
-            None => loaded
+            Some(s) if moved_from.is_none() => s.project.id,
+            _ => loaded
                 .projects
                 .iter()
                 .find(|p| p.name == project_name)
@@ -1540,6 +1549,14 @@ impl Services for ServicesSvc {
                 });
             }
         }
+        if let Some(from) = &moved_from {
+            changes.push(StoredChange {
+                kind: "move_project".into(),
+                target: format!("{}: project {from} → {project_name}", row.name),
+                diff: String::new(),
+                destructive: false,
+            });
+        }
         let running = existing.is_some()
             && self
                 .state
@@ -1548,7 +1565,7 @@ impl Services for ServicesSvc {
                 .await
                 .map(|s| s.active_state == "active")
                 .unwrap_or(false);
-        if running && !changes.is_empty() {
+        if running && changes.iter().any(|c| c.kind == "write_unit") {
             changes.push(StoredChange {
                 kind: "restart_unit".into(),
                 target: unit.clone(),

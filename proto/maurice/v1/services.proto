@@ -156,7 +156,8 @@ message PlanDeleteServiceRequest {
 }
 message PlanUpsertServiceRequest {
   string workspace_id = 1;
-  // Project is created on first use.
+  // Project is created on first use. Empty: `default` for a new service, unchanged for
+  // an existing one; another project moves an existing service there.
   string project = 2;
   // Full desired definition; `id` and `project_id` are ignored.
   Service service = 3;
