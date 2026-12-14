@@ -2029,6 +2029,14 @@ impl Backups for BackupsSvc {
                 )))
             }
             maurice_db::TargetDeletion::Deleted { detached } => {
+                // Its credentials were pushed as podman secrets on every use; no unit
+                // names them (only helper runs do).
+                let (id_name, secret_name) = engine::credential_secret_names(&target.name);
+                for name in [id_name, secret_name] {
+                    if let Err(e) = self.state.agent.remove_secret(&loaded.user, &name).await {
+                        tracing::warn!(error = %e, secret = name, "credentials of a deleted target left behind");
+                    }
+                }
                 auth::audit(
                     &self.state,
                     Some(&p),

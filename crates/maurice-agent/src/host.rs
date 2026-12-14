@@ -882,6 +882,29 @@ impl Agent for HostAgent {
             .map(drop)
     }
 
+    async fn list_secrets(&self, user: &UserRef) -> Result<Vec<String>> {
+        let out = self
+            .run_as_user_with_stdin(
+                user,
+                &[
+                    "podman",
+                    "secret",
+                    "ls",
+                    "--noheading",
+                    "--format",
+                    "{{.Name}}",
+                ],
+                b"",
+            )
+            .await?;
+        Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|n| validate_secret_name(n).is_ok())
+            .map(str::to_string)
+            .collect())
+    }
+
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult> {
         validate_checkout_name(&spec.checkout)?;
         validate_rel_path(&spec.dockerfile)?;

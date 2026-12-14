@@ -13,6 +13,7 @@ mod deploy_plan;
 pub mod edge;
 pub mod exec;
 pub mod model_map;
+mod secret_gc;
 pub mod services;
 pub mod settle;
 mod ui;

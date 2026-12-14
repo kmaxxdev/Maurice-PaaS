@@ -88,6 +88,10 @@ pub trait Agent: Send + Sync {
     async fn remove_secret(&self, _user: &UserRef, _name: &str) -> Result<()> {
         Ok(())
     }
+    /// Names of the user's podman secrets.
+    async fn list_secrets(&self, _user: &UserRef) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
 
     // --- journal of one unit of that user, newest last ---
     /// `since_unix` drops lines older than that moment; system uids get reused, so a new

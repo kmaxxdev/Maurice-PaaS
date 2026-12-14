@@ -677,6 +677,41 @@ impl Store {
         .await?)
     }
 
+    /// Ids of every version of a secret in one scope.
+    pub async fn secret_version_ids(
+        &self,
+        workspace_id: Uuid,
+        environment_id: Option<Uuid>,
+        name: &str,
+    ) -> anyhow::Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select id from secrets where workspace_id = $1 and environment_id is not distinct from $2 and name = $3",
+        )
+        .bind(workspace_id)
+        .bind(environment_id)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Delete every version of a secret in one scope; returns how many there were.
+    pub async fn delete_secret(
+        &self,
+        workspace_id: Uuid,
+        environment_id: Option<Uuid>,
+        name: &str,
+    ) -> anyhow::Result<u64> {
+        let r = sqlx::query(
+            "delete from secrets where workspace_id = $1 and environment_id is not distinct from $2 and name = $3",
+        )
+        .bind(workspace_id)
+        .bind(environment_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected())
+    }
+
     /// Store a new version of a secret; returns the row.
     pub async fn insert_secret_version(
         &self,

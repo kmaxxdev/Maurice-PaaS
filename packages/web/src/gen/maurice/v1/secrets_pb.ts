@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file maurice/v1/secrets.proto.
  */
 export const file_maurice_v1_secrets: GenFile = /*@__PURE__*/
-  fileDesc("ChhtYXVyaWNlL3YxL3NlY3JldHMucHJvdG8SCm1hdXJpY2UudjEiowEKClNlY3JldEluZm8SCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEgwKBG5hbWUYAyABKAkSDwoHdmVyc2lvbhgEIAEoDRIuCgpjcmVhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIkCgtlbnZpcm9ubWVudBgGIAEoDjIPLm1hdXJpY2UudjEuRW52IioKEkxpc3RTZWNyZXRzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkiPgoTTGlzdFNlY3JldHNSZXNwb25zZRInCgdzZWNyZXRzGAEgAygLMhYubWF1cmljZS52MS5TZWNyZXRJbmZvImsKEFNldFNlY3JldFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFdmFsdWUYAyABKAwSJAoLZW52aXJvbm1lbnQYBCABKA4yDy5tYXVyaWNlLnYxLkVudjKPAQoHU2VjcmV0cxJHCgRMaXN0Eh4ubWF1cmljZS52MS5MaXN0U2VjcmV0c1JlcXVlc3QaHy5tYXVyaWNlLnYxLkxpc3RTZWNyZXRzUmVzcG9uc2USOwoDU2V0EhwubWF1cmljZS52MS5TZXRTZWNyZXRSZXF1ZXN0GhYubWF1cmljZS52MS5TZWNyZXRJbmZvYgZwcm90bzM", [file_google_protobuf_timestamp, file_maurice_v1_common]);
+  fileDesc("ChhtYXVyaWNlL3YxL3NlY3JldHMucHJvdG8SCm1hdXJpY2UudjEiowEKClNlY3JldEluZm8SCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEgwKBG5hbWUYAyABKAkSDwoHdmVyc2lvbhgEIAEoDRIuCgpjcmVhdGVkX2F0GAUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIkCgtlbnZpcm9ubWVudBgGIAEoDjIPLm1hdXJpY2UudjEuRW52IioKEkxpc3RTZWNyZXRzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkiPgoTTGlzdFNlY3JldHNSZXNwb25zZRInCgdzZWNyZXRzGAEgAygLMhYubWF1cmljZS52MS5TZWNyZXRJbmZvImsKEFNldFNlY3JldFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBG5hbWUYAiABKAkSDQoFdmFsdWUYAyABKAwSJAoLZW52aXJvbm1lbnQYBCABKA4yDy5tYXVyaWNlLnYxLkVudiJfChNEZWxldGVTZWNyZXRSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIMCgRuYW1lGAIgASgJEiQKC2Vudmlyb25tZW50GAMgASgOMg8ubWF1cmljZS52MS5FbnYiRwoURGVsZXRlU2VjcmV0UmVzcG9uc2USGAoQdmVyc2lvbnNfZGVsZXRlZBgBIAEoDRIVCg1wb2RtYW5fc2VjcmV0GAIgASgJMtwBCgdTZWNyZXRzEkcKBExpc3QSHi5tYXVyaWNlLnYxLkxpc3RTZWNyZXRzUmVxdWVzdBofLm1hdXJpY2UudjEuTGlzdFNlY3JldHNSZXNwb25zZRI7CgNTZXQSHC5tYXVyaWNlLnYxLlNldFNlY3JldFJlcXVlc3QaFi5tYXVyaWNlLnYxLlNlY3JldEluZm8SSwoGRGVsZXRlEh8ubWF1cmljZS52MS5EZWxldGVTZWNyZXRSZXF1ZXN0GiAubWF1cmljZS52MS5EZWxldGVTZWNyZXRSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_maurice_v1_common]);
 
 /**
  * Values never leave the panel: only names and metadata are listed.
@@ -131,6 +131,61 @@ export const SetSecretRequestSchema: GenMessage<SetSecretRequest> = /*@__PURE__*
   messageDesc(file_maurice_v1_secrets, 3);
 
 /**
+ * @generated from message maurice.v1.DeleteSecretRequest
+ */
+export type DeleteSecretRequest = Message<"maurice.v1.DeleteSecretRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * Environment the secret belongs to; unspecified = the shared secret.
+   *
+   * @generated from field: maurice.v1.Env environment = 3;
+   */
+  environment: Env;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteSecretRequest.
+ * Use `create(DeleteSecretRequestSchema)` to create a new message.
+ */
+export const DeleteSecretRequestSchema: GenMessage<DeleteSecretRequest> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_secrets, 4);
+
+/**
+ * @generated from message maurice.v1.DeleteSecretResponse
+ */
+export type DeleteSecretResponse = Message<"maurice.v1.DeleteSecretResponse"> & {
+  /**
+   * Versions removed from the database.
+   *
+   * @generated from field: uint32 versions_deleted = 1;
+   */
+  versionsDeleted: number;
+
+  /**
+   * The podman secret that was removed for the workspace user.
+   *
+   * @generated from field: string podman_secret = 2;
+   */
+  podmanSecret: string;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteSecretResponse.
+ * Use `create(DeleteSecretResponseSchema)` to create a new message.
+ */
+export const DeleteSecretResponseSchema: GenMessage<DeleteSecretResponse> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_secrets, 5);
+
+/**
  * @generated from service maurice.v1.Secrets
  */
 export const Secrets: GenService<{
@@ -154,6 +209,17 @@ export const Secrets: GenService<{
     methodKind: "unary";
     input: typeof SetSecretRequestSchema;
     output: typeof SecretInfoSchema;
+  },
+  /**
+   * scope: apply. Removes every version and the podman secret; refused while a service,
+   * a project's deploy key or an installed unit still uses the secret.
+   *
+   * @generated from rpc maurice.v1.Secrets.Delete
+   */
+  delete: {
+    methodKind: "unary";
+    input: typeof DeleteSecretRequestSchema;
+    output: typeof DeleteSecretResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_maurice_v1_secrets, 0);

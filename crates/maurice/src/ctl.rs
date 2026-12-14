@@ -312,6 +312,15 @@ pub enum SecretCommand {
         #[arg(long)]
         env: Option<String>,
     },
+    /// Delete a secret: every version and its podman secret. Refused while a service,
+    /// a deploy key or an installed unit uses it. Needs the maurice tier.
+    Delete {
+        workspace: String,
+        name: String,
+        /// The environment's secret; without it the shared one.
+        #[arg(long)]
+        env: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1240,6 +1249,31 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 .await?
                 .into_owned();
             println!("secret {name} stored as version {}", info.version);
+        }
+        SecretCommand::Delete {
+            workspace,
+            name,
+            env,
+        } => {
+            // The value is gone for good: not something the everyday tier does.
+            tier.require_at_least(Tier::Maurice)?;
+            let environment = match env {
+                Some(e) => parse_env(&e)?.into(),
+                None => Env::ENV_UNSPECIFIED.into(),
+            };
+            let r = client
+                .delete(DeleteSecretRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    name: name.clone(),
+                    environment,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            println!(
+                "secret {name} deleted ({} versions); podman secret {} removed",
+                r.versions_deleted, r.podman_secret
+            );
         }
     }
     Ok(())

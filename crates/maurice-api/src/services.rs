@@ -2361,6 +2361,119 @@ impl Secrets for SecretsSvc {
         .await;
         Response::ok(secret_to_proto(&row, environment))
     }
+
+    async fn delete(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, DeleteSecretRequest>,
+    ) -> ServiceResult<DeleteSecretResponse> {
+        let wid = parse_uuid(req.workspace_id, "workspace")?;
+        let env_kind = env_from_proto(req.environment).and_then(CoreEnv::parse);
+        let p = self
+            .state
+            .require(&ctx, Need::apply().env_opt(env_kind).workspace(wid))
+            .await?;
+        let loaded = load(&self.state, wid).await?;
+        let environment = env_from_proto(req.environment);
+        let environment_id = match environment {
+            Some(name) => Some(
+                loaded
+                    .environment(name)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "workspace '{}' has no {name} environment",
+                            loaded.ws.name
+                        ))
+                    })?
+                    .id,
+            ),
+            None => None,
+        };
+        let scope = environment.unwrap_or("shared");
+        let ids = self
+            .state
+            .store
+            .secret_version_ids(wid, environment_id, req.name)
+            .await
+            .map_err(internal)?;
+        if ids.is_empty() {
+            return Err(not_found("secret", &format!("{scope}/{}", req.name)));
+        }
+        let users = secret_users(&loaded, &ids);
+        if !users.is_empty() {
+            return Err(ConnectError::new(
+                ErrorCode::FailedPrecondition,
+                format!(
+                    "secret {scope}/{} is still used by {}; remove those references first",
+                    req.name,
+                    users.join(", ")
+                ),
+            ));
+        }
+        let podman = podman_secret_name(environment, req.name);
+        let in_units = crate::secret_gc::secrets_in_units(&self.state, &loaded)
+            .await
+            .map_err(internal)?;
+        if in_units.contains(&podman) {
+            return Err(ConnectError::new(
+                ErrorCode::FailedPrecondition,
+                format!(
+                    "podman secret {podman} is still named by an installed unit; apply the service changes first"
+                ),
+            ));
+        }
+        let deleted = self
+            .state
+            .store
+            .delete_secret(wid, environment_id, req.name)
+            .await
+            .map_err(internal)?;
+        let removed = self.state.agent.remove_secret(&loaded.user, &podman).await;
+        auth::audit(
+            &self.state,
+            Some(&p),
+            "secret.delete",
+            format!("{}/{scope}/{}", loaded.ws.name, req.name),
+            if removed.is_ok() { "ok" } else { "failed" },
+            match &removed {
+                Ok(()) => format!("{deleted} versions; podman secret {podman} removed"),
+                Err(e) => format!("{deleted} versions; podman secret {podman} not removed: {e}"),
+            },
+        )
+        .await;
+        removed.map_err(|e| {
+            internal(format!(
+                "deleted from Maurice, but podman secret {podman} was not removed: {e}"
+            ))
+        })?;
+        Response::ok(DeleteSecretResponse {
+            versions_deleted: deleted as u32,
+            podman_secret: podman,
+            ..Default::default()
+        })
+    }
+}
+
+/// Services and projects that use any of these secret versions, for display.
+fn secret_users(loaded: &Loaded, ids: &[Uuid]) -> Vec<String> {
+    let mut users: Vec<String> = loaded
+        .services
+        .iter()
+        .filter(|s| {
+            s.env
+                .iter()
+                .any(|e| e.secret_id.is_some_and(|id| ids.contains(&id)))
+        })
+        .map(|s| format!("service {}/{}", s.environment, s.service.name))
+        .collect();
+    users.extend(
+        loaded
+            .projects
+            .iter()
+            .filter(|p| p.git_key_secret_id.is_some_and(|id| ids.contains(&id)))
+            .map(|p| format!("project {} (deploy key)", p.name)),
+    );
+    users
 }
 
 // ---------------------------------------------------------------------------
@@ -2377,6 +2490,24 @@ fn event(i: usize, status: apply_event::Status, detail: impl Into<String>) -> Ap
         status: status.into(),
         detail: detail.into(),
         ..Default::default()
+    }
+}
+
+/// Remove reference secrets nothing uses any more; a failure only costs a leftover
+/// secret, so it is logged and does not fail the apply.
+async fn prune_ref_secrets_logged(state: &State, workspace_id: Uuid, events: &mut Vec<ApplyEvent>) {
+    let r = match load(state, workspace_id).await {
+        Ok(loaded) => crate::secret_gc::prune_ref_secrets(state, &loaded).await,
+        Err(e) => Err(anyhow::anyhow!(e.to_string())),
+    };
+    match r {
+        Ok(gone) if !gone.is_empty() => events.push(event(
+            0,
+            apply_event::Status::STATUS_DONE,
+            format!("unused reference secrets removed: {}", gone.join(", ")),
+        )),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "removing unused reference secrets"),
     }
 }
 
@@ -2608,6 +2739,8 @@ pub(crate) async fn execute(
                 state.agent.restart_unit(&user, &unit).await?;
                 events.push(event(i, DONE, format!("{unit} restarted")));
             }
+            // A reference this service no longer has may leave its secret unused.
+            prune_ref_secrets_logged(state, workspace_id, events).await;
             // Directly published ports are carved out of the edge's ranges, so a
             // change here may need the edge unit rewritten.
             if state
@@ -2911,6 +3044,7 @@ pub(crate) async fn execute(
                 .await?
                 .is_some_and(|s| !s.routes.is_empty());
             state.store.delete_service(service_id).await?;
+            prune_ref_secrets_logged(state, workspace_id, events).await;
             if had_routes {
                 let i = unit_files.len() + 1;
                 events.push(event(i, STARTED, "edges"));

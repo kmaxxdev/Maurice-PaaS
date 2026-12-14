@@ -74,6 +74,7 @@ Services and secrets:
 ```
 printf 's3cret' | marik secret set <ws> pg_admin --env dev   # encrypted in PostgreSQL, pushed to podman as dev-pg_admin
 printf 'key…'   | marik secret set <ws> deploy_key           # no --env: shared by the workspace (deploy keys)
+maurice secret delete <ws> pg_admin --env dev                # all versions and the podman secret; refused while in use
 marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan shows the unit diff
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads
@@ -157,7 +158,9 @@ entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them 
 the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-compatible stores
 from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
 is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
-unit, the plan and the database only ever see that name. A deploy renders the units for the image it would run and compares them with the
+unit, the plan and the database only ever see that name. Such a secret is removed once no service
+has the reference any more and no installed unit names it; deleting a backup target removes its
+`mrk-backup-<target>-*` credential secrets. A deploy renders the units for the image it would run and compares them with the
 installed files: identical units of a running, healthy service mean "up to date, nothing to do"
 (no unit is written, nothing restarts, no deployment row is added); identical units of a stopped
 or unhealthy service are only started or restarted. The container name is
