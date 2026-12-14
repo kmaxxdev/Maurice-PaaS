@@ -263,6 +263,7 @@ fn change_kind(kind: &str) -> planned_change::Kind {
         "unpublish_port" => planned_change::Kind::KIND_UNPUBLISH_PORT,
         "set_secret" => planned_change::Kind::KIND_SET_SECRET,
         "build_image" => planned_change::Kind::KIND_BUILD_IMAGE,
+        "move_service" => planned_change::Kind::KIND_MOVE_SERVICE,
         _ => planned_change::Kind::KIND_UNSPECIFIED,
     }
 }
@@ -1551,7 +1552,7 @@ impl Services for ServicesSvc {
         }
         if let Some(from) = &moved_from {
             changes.push(StoredChange {
-                kind: "move_project".into(),
+                kind: "move_service".into(),
                 target: format!("{}: project {from} → {project_name}", row.name),
                 diff: String::new(),
                 destructive: false,

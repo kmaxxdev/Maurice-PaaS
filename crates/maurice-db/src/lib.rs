@@ -531,7 +531,7 @@ impl Store {
             "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
                health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at)
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-             on conflict (id) do update set kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
+             on conflict (id) do update set project_id = excluded.project_id, kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
                isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
                health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,

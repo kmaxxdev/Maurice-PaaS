@@ -64,6 +64,8 @@ message PlannedChange {
     KIND_UNPUBLISH_PORT = 9;
     KIND_SET_SECRET = 10;
     KIND_BUILD_IMAGE = 11;
+    // An existing service changes project.
+    KIND_MOVE_SERVICE = 12;
   }
   Kind kind = 1;
   // Human-readable target, e.g. "ws-shop/web.container".
