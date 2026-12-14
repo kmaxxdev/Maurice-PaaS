@@ -404,15 +404,28 @@ pub(crate) async fn plan_refresh(
                 .await
                 .map_err(internal)?;
             let diff = unit_diff(on_disk.as_deref(), &u.content);
-            if !diff.is_empty() {
+            if diff.is_empty() {
+                continue;
+            }
+            if crate::services::job_unit_held_back(svc, &u.file_name, on_disk.is_some()) {
                 out.changes.push(StoredChange {
-                    kind: "write_unit".into(),
-                    target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                    kind: "unchanged".into(),
+                    target: format!(
+                        "{}/{} (job: the new unit is written when it next runs)",
+                        loaded.ws.unix_user, u.file_name
+                    ),
                     diff,
                     destructive: false,
                 });
-                changed_units.push(u);
+                continue;
             }
+            out.changes.push(StoredChange {
+                kind: "write_unit".into(),
+                target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                diff,
+                destructive: false,
+            });
+            changed_units.push(u);
         }
         // Values that carry a secret are composed at apply time; the plan names the
         // podman secret only.

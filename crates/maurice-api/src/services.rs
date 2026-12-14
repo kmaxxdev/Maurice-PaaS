@@ -654,6 +654,19 @@ pub(crate) fn health_checked(svc: &maurice_core::Service) -> bool {
     )
 }
 
+/// Whether a changed unit of `svc` waits for the next run instead of being written
+/// now: an installed job's container unit is the one its last run used, which is how a
+/// deploy tells that the job's definition changed since (see
+/// [`maurice_core::deps::job_decision`]). A job that was never installed gets its unit
+/// at once; it has not run, so it runs on its next deploy either way.
+pub(crate) fn job_unit_held_back(
+    svc: &maurice_core::Service,
+    file_name: &str,
+    installed: bool,
+) -> bool {
+    svc.kind == maurice_core::ServiceKind::Job && installed && file_name.ends_with(".container")
+}
+
 /// Why a deploy of `svc` runs even when its unit is unchanged and up (see
 /// [`crate::deploy_plan::Observed::must_run`]).
 pub(crate) fn must_run(
@@ -1860,12 +1873,13 @@ impl Services for ServicesSvc {
         };
         // With validation errors the plan cannot be applied anyway; an unresolved
         // reference is then reported as a finding, not as a request error.
-        let units = match render_units(&core, env, &core_svc, &image, &version, deployed) {
+        let mut units = match render_units(&core, env, &core_svc, &image, &version, deployed) {
             Ok(units) => units,
             Err(_) if findings.iter().any(|f| f.severity == "error") => vec![],
             Err(e) => return Err(e),
         };
         let mut changes = Vec::new();
+        let mut held_back = Vec::new();
         for u in &units {
             let on_disk = self
                 .state
@@ -1874,15 +1888,30 @@ impl Services for ServicesSvc {
                 .await
                 .map_err(internal)?;
             let diff = unit_diff(on_disk.as_deref(), &u.content);
-            if !diff.is_empty() {
+            if diff.is_empty() {
+                continue;
+            }
+            if job_unit_held_back(&core_svc, &u.file_name, on_disk.is_some()) {
                 changes.push(StoredChange {
-                    kind: "write_unit".into(),
-                    target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                    kind: "unchanged".into(),
+                    target: format!(
+                        "{}/{} (job: the new unit is written when it next runs, on `marik service deploy {}`)",
+                        loaded.ws.unix_user, u.file_name, row.name
+                    ),
                     diff,
                     destructive: false,
                 });
+                held_back.push(u.file_name.clone());
+                continue;
             }
+            changes.push(StoredChange {
+                kind: "write_unit".into(),
+                target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                diff,
+                destructive: false,
+            });
         }
+        units.retain(|u| !held_back.contains(&u.file_name));
         if let Some(from) = &moved_from {
             changes.push(StoredChange {
                 kind: "move_service".into(),
@@ -3821,5 +3850,29 @@ mod tests {
         // A shared secret that the environment's own one shadows is not in use.
         assert!(super::template_secret_users(&ws, "pg_password", "ws-pg_password").is_empty());
         assert!(super::template_secret_users(&ws, "unused", "dev-unused").is_empty());
+    }
+
+    #[test]
+    fn only_an_installed_jobs_container_unit_waits_for_its_run() {
+        let mut job = built("migrate");
+        job.kind = ServiceKind::Job;
+        assert!(super::job_unit_held_back(
+            &job,
+            "dev-migrate.container",
+            true
+        ));
+        // Never installed: written at once, it runs on its first deploy anyway.
+        assert!(!super::job_unit_held_back(
+            &job,
+            "dev-migrate.container",
+            false
+        ));
+        assert!(!super::job_unit_held_back(
+            &job,
+            "dev-migrate-cache.volume",
+            true
+        ));
+        let web = built("web");
+        assert!(!super::job_unit_held_back(&web, "dev-web.container", true));
     }
 }
