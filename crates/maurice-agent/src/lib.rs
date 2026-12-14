@@ -233,6 +233,12 @@ pub trait Agent: Send + Sync {
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()>;
     async fn read_host_file(&self, path: &str) -> Result<Option<String>>;
     async fn podman_exec_root(&self, container: &str, args: &[&str]) -> Result<String>;
+
+    /// True for agents that change nothing and read no repository (`serve --dry-run`);
+    /// the planner then uses stand-in data where a real host would answer.
+    fn simulated(&self) -> bool {
+        false
+    }
 }
 
 fn unsupported(op: &str) -> AgentError {
@@ -750,6 +756,9 @@ impl DryRunAgent {
 
 #[async_trait]
 impl Agent for DryRunAgent {
+    fn simulated(&self) -> bool {
+        true
+    }
     async fn create_user(&self, user: &NewUser) -> Result<UserRef> {
         self.record(Op::CreateUser(user.clone()));
         let mut uid = self.next_uid.lock().expect("uid counter");
@@ -812,11 +821,34 @@ impl Agent for DryRunAgent {
         });
         Ok(())
     }
-    async fn unit_status(&self, _user: &UserRef, unit: &str) -> Result<UnitStatus> {
+    async fn unit_status(&self, user: &UserRef, unit: &str) -> Result<UnitStatus> {
+        // A unit started (and not stopped since) in this process reports as running, so
+        // deploys under `serve --dry-run` settle instead of failing as "stayed down".
+        let running = self
+            .ops
+            .lock()
+            .expect("dry-run log")
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                Op::StartUnit { user: u, unit: n } | Op::RestartUnit { user: u, unit: n }
+                    if *u == user.name && n == unit =>
+                {
+                    Some(true)
+                }
+                Op::StopUnit { user: u, unit: n } if *u == user.name && n == unit => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let (active, sub) = if running {
+            ("active", "running")
+        } else {
+            ("inactive", "dead")
+        };
         Ok(UnitStatus {
             unit: unit.into(),
-            active_state: "inactive".into(),
-            sub_state: "dead".into(),
+            active_state: active.into(),
+            sub_state: sub.into(),
             since_unix: None,
             n_restarts: None,
         })
@@ -925,9 +957,13 @@ impl Agent for DryRunAgent {
     ) -> Result<Vec<u8>> {
         Ok(vec![])
     }
-    async fn image_exists(&self, _user: &UserRef, image_ref: &str) -> Result<bool> {
+    async fn image_exists(&self, user: &UserRef, image_ref: &str) -> Result<bool> {
         validate_image_ref(image_ref)?;
-        Ok(false)
+        // Images "built" earlier in this process exist, so a second dry-run deploy at the
+        // same inputs plans "unchanged" like a real host would.
+        Ok(self.ops.lock().expect("dry-run log").iter().any(|op| {
+            matches!(op, Op::BuildImage { user: u, image, .. } if *u == user.name && image == image_ref)
+        }))
     }
 
     async fn write_user_file(&self, user: &UserRef, rel_path: &str, content: &str) -> Result<()> {

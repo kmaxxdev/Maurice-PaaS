@@ -378,6 +378,84 @@ pub fn input_hash(tree: &[TreeEntry], b: &BuildInputs<'_>) -> Result<InputHash, 
     })
 }
 
+/// A stand-in tree for agents that cannot read a repository (`serve --dry-run`): the
+/// Dockerfile plus one plausible file per input pattern (the whole context when none is
+/// declared), all with the same placeholder object id, so a dry-run plan hashes, names
+/// the image and reports "unchanged" on a second deploy instead of failing.
+pub fn synthetic_tree(b: &BuildInputs<'_>) -> Vec<TreeEntry> {
+    const OID: &str = "0000000000000000000000000000000000000000";
+    let context = normalize_context(b.context);
+    let mut paths = vec![b.dockerfile.trim().trim_start_matches("./").to_string()];
+    let patterns: Vec<String> = if b.patterns.is_empty() {
+        vec![if context == "." {
+            "**".into()
+        } else {
+            format!("{context}/**")
+        }]
+    } else {
+        b.patterns
+            .iter()
+            .filter_map(|p| normalize_pattern(p).ok())
+            .collect()
+    };
+    for p in &patterns {
+        if let Some(sample) = sample_path(p)
+            && pattern_matches(p, &sample)
+        {
+            paths.push(sample);
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+        .into_iter()
+        .map(|path| TreeEntry {
+            path,
+            oid: OID.into(),
+        })
+        .collect()
+}
+
+/// A file path that a normalized pattern matches, when one is easy to name.
+fn sample_path(pattern: &str) -> Option<String> {
+    let mut segs: Vec<String> = Vec::new();
+    for seg in pattern.split('/') {
+        if seg == "**" {
+            continue;
+        }
+        let mut out = String::new();
+        let mut chars = seg.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '*' => {}
+                '?' => out.push('x'),
+                '[' => {
+                    let first = chars.next()?;
+                    if first == '!' || first == '^' {
+                        return None;
+                    }
+                    out.push(first);
+                    for c in chars.by_ref() {
+                        if c == ']' {
+                            break;
+                        }
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        segs.push(if out.is_empty() { "x".into() } else { out });
+    }
+    // A trailing `**` (a directory) or a literal directory: name a file inside it.
+    if pattern.ends_with("**") || !has_wildcard(pattern) && !pattern.contains('.') {
+        segs.push("file".into());
+    }
+    if segs.is_empty() {
+        segs.push("file".into());
+    }
+    Some(segs.join("/"))
+}
+
 fn replace_var(value: &str, name: &str, with: &str) -> String {
     value.replace(&format!("${{{name}}}"), with)
 }
@@ -510,6 +588,32 @@ mod tests {
 
     fn set(t: &mut [TreeEntry], path: &str, oid: &str) {
         t.iter_mut().find(|e| e.path == path).unwrap().oid = oid.into();
+    }
+
+    #[test]
+    fn synthetic_tree_satisfies_the_declared_inputs() {
+        let args = BTreeMap::new();
+        let patterns: Vec<String> = [
+            "apps/api/",
+            "packages/*/src/**/*.ts",
+            "pnpm-lock.yaml",
+            "deploy/node.Dockerfile",
+            "apps/[ab]pp/index.?s",
+            "Makefile",
+        ]
+        .map(String::from)
+        .to_vec();
+        for (context, patterns) in [(".", patterns.clone()), ("apps/api", vec![])] {
+            let b = BuildInputs {
+                dockerfile: "./deploy/node.Dockerfile",
+                context,
+                target: None,
+                patterns: &patterns,
+                args: &args,
+            };
+            let tree = synthetic_tree(&b);
+            input_hash(&tree, &b).unwrap();
+        }
     }
 
     #[test]

@@ -175,22 +175,23 @@ pub(crate) async fn plan_build(
             e.to_string(),
         )
     })?;
-    let tree = agent
+    let mut tree = agent
         .git_ls_tree(user, &git, &sha)
         .await
         .map_err(|e| error("deploy.git_failed", target.clone(), e.to_string()))?;
     let hashed_args = build_input::args_for_hash(req.args, &sha);
-    let ih = build_input::input_hash(
-        &tree,
-        &BuildInputs {
-            dockerfile: req.dockerfile,
-            context: req.context,
-            target: req.target,
-            patterns: req.inputs,
-            args: &hashed_args,
-        },
-    )
-    .map_err(|e| {
+    let inputs = BuildInputs {
+        dockerfile: req.dockerfile,
+        context: req.context,
+        target: req.target,
+        patterns: req.inputs,
+        args: &hashed_args,
+    };
+    if agent.simulated() && tree.is_empty() {
+        // `serve --dry-run` reads no repository; stand in a tree that has the inputs.
+        tree = build_input::synthetic_tree(&inputs);
+    }
+    let ih = build_input::input_hash(&tree, &inputs).map_err(|e| {
         let code = match e {
             InputError::DockerfileMissing(_) => "build.dockerfile_missing",
             InputError::MatchesNothing(_) => "build.input_matches_nothing",
