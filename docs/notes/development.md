@@ -106,7 +106,7 @@ Backups (ADR-013), stateful PostgreSQL services to any S3-compatible bucket. Cre
 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` or two lines on stdin, never from flags:
 
 ```
-marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto]
+marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto] [--no-check]
 marik backup target list <ws>
 marik backup target delete <ws> main                   # admin; refused while a schedule uses it
 marik backup run <svc> [--target main] [--no-wait]     # pg_dump in a snapshot → panel (sha256) → rclone rcat; manifest next to it
@@ -118,7 +118,10 @@ marik backup restore <backup-id> --in-place [--skip-safety-backup]   # destructi
 marik backup schedule <svc> --every daily@03:30 --keep 7 [--keep-daily 30] [--no-verify]  /  --off  /  (no flag: show)
 ```
 
-A schedule writes `~/.config/systemd/user/maurice-backup-<env>-<svc>.{timer,service}` for the workspace
+`target set` first lists the bucket (prefix) with the given credentials through the same rclone
+helper, from the workspace's environment networks, and saves nothing when the bucket does not
+exist, the credentials are refused or the endpoint is unreachable; it never creates a bucket.
+`--no-check` saves without the check. A schedule writes `~/.config/systemd/user/maurice-backup-<env>-<svc>.{timer,service}` for the workspace
 user; the service runs `maurice backup fire <service-id>`, which asks the panel over
 `/run/maurice/backup.sock` (the panel checks the caller's uid). Retention runs after a successful
 and, unless `--no-verify`, verified backup. Uploads go through the pinned `docker.io/rclone/rclone`

@@ -169,6 +169,47 @@ impl S3 {
         parse_stat_size(&out)
     }
 
+    /// A cheap reachability check: list one level under `prefix` (the bucket root when
+    /// empty) with few retries and short timeouts. Creates nothing.
+    pub async fn check(
+        &self,
+        agent: &dyn Agent,
+        user: &UserRef,
+        prefix: &str,
+    ) -> anyhow::Result<Result<(), TargetProblem>> {
+        let path = if prefix.is_empty() {
+            format!("t:{}", self.bucket)
+        } else {
+            self.path(prefix.trim_matches('/'))
+        };
+        let args = [
+            "lsf",
+            "--max-depth",
+            "1",
+            "--retries",
+            "1",
+            "--low-level-retries",
+            "1",
+            "--contimeout",
+            "10s",
+            "--timeout",
+            "30s",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain([path])
+        .collect();
+        let p = agent
+            .spawn_helper(user, &self.helper(args, false), Duration::from_secs(120))
+            .await?;
+        let (_, exit) = run_collect(p, b"", 64 * 1024).await?;
+        Ok(if exit.success() {
+            Ok(())
+        } else {
+            Err(classify_check_error(&exit.stderr))
+        })
+    }
+
     pub async fn delete(&self, agent: &dyn Agent, user: &UserRef, key: &str) -> anyhow::Result<()> {
         let p = agent
             .spawn_helper(
@@ -184,6 +225,70 @@ impl S3 {
             last_line(&exit.stderr)
         );
         Ok(())
+    }
+}
+
+/// Why a target failed its check, from rclone's error output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TargetProblem {
+    NoSuchBucket(String),
+    Credentials(String),
+    Unreachable(String),
+    Other(String),
+}
+
+impl TargetProblem {
+    /// The message for a target `bucket` at `endpoint`.
+    pub fn message(&self, endpoint: &str, bucket: &str) -> String {
+        match self {
+            TargetProblem::NoSuchBucket(e) => format!(
+                "bucket '{bucket}' does not exist at {endpoint}; Maurice does not create buckets, create it first ({e})"
+            ),
+            TargetProblem::Credentials(e) => {
+                format!("{endpoint} refused the credentials for bucket '{bucket}': {e}")
+            }
+            TargetProblem::Unreachable(e) => format!("{endpoint} is unreachable: {e}"),
+            TargetProblem::Other(e) => {
+                format!("checking bucket '{bucket}' at {endpoint} failed: {e}")
+            }
+        }
+    }
+}
+
+pub(crate) fn classify_check_error(stderr: &str) -> TargetProblem {
+    let line = last_line(stderr);
+    let has = |needles: &[&str]| needles.iter().any(|n| stderr.contains(n));
+    if has(&[
+        "NoSuchBucket",
+        "bucket does not exist",
+        "directory not found",
+    ]) {
+        TargetProblem::NoSuchBucket(line)
+    } else if has(&[
+        "InvalidAccessKeyId",
+        "SignatureDoesNotMatch",
+        "AccessDenied",
+        "InvalidToken",
+        "status code: 403",
+        "StatusCode: 403",
+    ]) {
+        TargetProblem::Credentials(line)
+    } else if has(&[
+        "no such host",
+        "connection refused",
+        "connection reset",
+        "request send failed",
+        "i/o timeout",
+        "dial tcp",
+        "context deadline exceeded",
+        "network is unreachable",
+        "no route to host",
+        "x509:",
+        "tls:",
+    ]) {
+        TargetProblem::Unreachable(line)
+    } else {
+        TargetProblem::Other(line)
     }
 }
 
@@ -435,6 +540,39 @@ impl Psql {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_check_errors_are_told_apart() {
+        let e = classify_check_error(
+            "2026/12/14 10:00:00 ERROR : : error listing: operation error S3: ListObjectsV2, https response error StatusCode: 404, api error NoSuchBucket: The specified bucket does not exist\n",
+        );
+        assert!(matches!(e, TargetProblem::NoSuchBucket(_)), "{e:?}");
+        assert!(
+            e.message("http://10.200.0.1:21590", "b")
+                .contains("create it first")
+        );
+        let e = classify_check_error(
+            "ERROR : error listing: operation error S3: ListObjectsV2, https response error StatusCode: 403, api error InvalidAccessKeyId: The Access Key Id you provided does not exist in our records.",
+        );
+        assert!(matches!(e, TargetProblem::Credentials(_)), "{e:?}");
+        let e = classify_check_error(
+            "ERROR : error listing: SignatureDoesNotMatch: The request signature we calculated does not match",
+        );
+        assert!(matches!(e, TargetProblem::Credentials(_)), "{e:?}");
+        let e = classify_check_error(
+            "Failed to lsf: RequestError: send request failed\ncaused by: Get \"http://minio:9000/b\": dial tcp: lookup minio on 10.89.0.1:53: no such host",
+        );
+        assert!(matches!(e, TargetProblem::Unreachable(_)), "{e:?}");
+        // Seen on a host: a port inside a workspace edge's block with no route behind it.
+        let e = classify_check_error(
+            "ERROR : error listing: operation error S3: ListObjects, exceeded maximum number of attempts, 1, https response error StatusCode: 0, RequestID: , HostID: , request send failed, Get \"http://10.200.0.1:22499/b?delimiter=%2F\": read tcp 10.89.0.13:57446->10.200.0.1:22499: read: connection reset by peer",
+        );
+        assert!(matches!(e, TargetProblem::Unreachable(_)), "{e:?}");
+        let e = classify_check_error("dial tcp 10.200.0.1:1: connect: connection refused");
+        assert!(matches!(e, TargetProblem::Unreachable(_)), "{e:?}");
+        let e = classify_check_error("something else\n\n");
+        assert_eq!(e, TargetProblem::Other("something else".into()));
+    }
 
     #[test]
     fn counts_parse() {

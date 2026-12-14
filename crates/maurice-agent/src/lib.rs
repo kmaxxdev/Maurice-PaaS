@@ -84,6 +84,10 @@ pub trait Agent: Send + Sync {
 
     // --- podman secrets of that user; the value is passed on stdin, never on argv ---
     async fn set_secret(&self, user: &UserRef, name: &str, value: &[u8]) -> Result<()>;
+    /// Remove a podman secret; a secret that does not exist is not an error.
+    async fn remove_secret(&self, _user: &UserRef, _name: &str) -> Result<()> {
+        Ok(())
+    }
 
     // --- journal of one unit of that user, newest last ---
     /// `since_unix` drops lines older than that moment; system uids get reused, so a new
@@ -644,6 +648,10 @@ pub enum Op {
         user: String,
         name: String,
     },
+    RemoveSecret {
+        user: String,
+        name: String,
+    },
     BuildImage {
         user: String,
         repo: String,
@@ -862,6 +870,13 @@ impl Agent for DryRunAgent {
     }
     async fn set_secret(&self, user: &UserRef, name: &str, _value: &[u8]) -> Result<()> {
         self.record(Op::SetSecret {
+            user: user.name.clone(),
+            name: name.into(),
+        });
+        Ok(())
+    }
+    async fn remove_secret(&self, user: &UserRef, name: &str) -> Result<()> {
+        self.record(Op::RemoveSecret {
             user: user.name.clone(),
             name: name.into(),
         });

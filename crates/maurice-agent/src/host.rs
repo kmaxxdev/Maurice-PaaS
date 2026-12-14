@@ -875,6 +875,13 @@ impl Agent for HostAgent {
         .map(drop)
     }
 
+    async fn remove_secret(&self, user: &UserRef, name: &str) -> Result<()> {
+        validate_secret_name(name)?;
+        self.run_as_user_with_stdin(user, &["podman", "secret", "rm", "--ignore", name], b"")
+            .await
+            .map(drop)
+    }
+
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult> {
         validate_checkout_name(&spec.checkout)?;
         validate_rel_path(&spec.dockerfile)?;
