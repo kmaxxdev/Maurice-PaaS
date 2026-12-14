@@ -11,6 +11,7 @@ import { PlanDialog } from "../components/PlanDialog";
 import { ServiceForm } from "../components/ServiceForm";
 import { Sparkline, Meter } from "../components/Sparkline";
 import { Expose } from "../components/Expose";
+import { Backups } from "../components/Backups";
 import { envLabel, envTone } from "../env";
 import { onCleanup, createEffect } from "solid-js";
 import { stateTone } from "./Workspace";
@@ -229,6 +230,9 @@ export function ServiceView() {
                   </Show>
                 </div>
                 <Expose service={s()} workspaceId={params.wsId ?? ""} onPlan={setPlan} refreshKey={exposeKey()} />
+                <Show when={s().kind === ServiceKind.STATEFUL}>
+                  <Backups serviceId={s().id} onPlan={setPlan} />
+                </Show>
                 <div class="card">
                   <h3>Resources</h3>
                   <table>

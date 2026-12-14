@@ -1,0 +1,48 @@
+# ADR-013: PostgreSQL backups to S3, verified by restore
+
+- **Status:** accepted
+- **Date:** 2026-12-14
+- **Issue:** #29
+
+## Context
+
+Production projects (PostgreSQL, Dragonfly, several services each) move from Coolify to Maurice only once their databases are backed up off the host, and a backup is only worth something if it restores. Issue #29 sketches restic, rclone and ClickHouse; this decision covers the narrower first step: logical backups of stateful PostgreSQL services to any S3-compatible bucket (AWS, Cloudflare R2, Garage, MinIO), a check that a dump is complete, restores, and schedules with retention. The root agent must stay a fixed whitelist (ADR-002), credentials must stay out of argv, units, plans and logs like every other secret, and other engines must fit later without new tables.
+
+## Decision
+
+**Pipeline.** A backup is three processes and the panel in the middle. A `psql` session in the service's container (as the workspace user, through `systemd-run -M <user>@ --user podman exec`) opens `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` and exports its snapshot. `pg_dump --format=custom --snapshot=<id>` runs in the same container; its stdout is piped through the panel, which hashes (SHA-256) and counts the bytes, into `rclone rcat` running in a helper container (`docker.io/rclone/rclone`, pinned) on the environment's network. Nothing touches the host's disk; rclone uploads in 32 MiB multipart chunks (streams up to ~320 GB). After the upload the panel compares the object size the store reports with the bytes sent, then writes the manifest next to the dump.
+
+**Consistency of the row counts.** While the dump streams, the same `psql` session — still inside the exported snapshot — runs `count(*)` for every ordinary table (partitions included, system schemas and extension-owned tables left out). The counts and the dump therefore describe exactly the same database state; this is exact, not "close in time". The manifest records `consistency: "snapshot"`.
+
+**Manifest.** `<key>.manifest.json` next to `<prefix>/<workspace>/<env>/<service>/<UTC stamp>-<id8>.dump`: format version, kind, workspace/env/service, the image the service ran, server version, database, snapshot id, the dump's key, size and SHA-256, and the per-table counts. The panel keeps a copy in `backups.manifest`; the bucket copy is what a verify reads, so a backup can be checked without the panel's database.
+
+**Verify.** A scratch container of the manifest's image starts as the workspace user (`--network=none`, trust auth, `--rm`, in a transient user unit of its own), the dump streams from `rclone cat` through the panel (hashed again) into `pg_restore --single-transaction --exit-on-error --no-owner --no-acl`, and the same count query runs there. It passes only if the restore succeeds, the checksum and size match the manifest, the manifest's checksum matches what the panel recorded, and every table's count matches. The result goes to `backups.verify_*` and a `backup_jobs` row; the scratch container is removed whatever happens.
+
+**Credentials.** A target (`backup_targets`) belongs to one workspace; endpoint, bucket, prefix and region are plain columns, the access key id and secret are sealed with the master key like every workspace secret. For each operation the panel opens them and pushes them as podman secrets of the workspace user (`mrk-backup-<target>-key-id`, `-secret`, value on stdin); the helper gets them with `--secret <name>,type=env,target=RCLONE_CONFIG_T_…`. Non-secret rclone settings are environment variables; no credential is ever on a command line, in a unit, in a plan, in the audit log or returned by the API.
+
+**Restore** is a plan, like every change. *Into a scratch service:* a new service next to the original (same image, env and credentials, a new volume, no published ports) is created and deployed through the ordinary upsert and deploy steps, then the dump is restored into its database; it is deleted like any service. *In place:* destructive, applied with the same authorization as any apply in that environment (in prod and staging an administrator behind a human token). Steps: a safety backup (unless explicitly skipped; the restore stops if it fails); `pg_restore --single-transaction` into a side database `<db>__restore_<id8>` (same encoding and collation) while the service keeps running; services that reference this one (`{{postgres.…}}`) are stopped; connections to the live database are refused and terminated; the live database is renamed aside and the restored one takes its name; dependents start again. With a safety backup the old database is dropped; without one it is kept as `<db>__pre_<id8>`. Any failure before the swap leaves the live database untouched; a failed swap re-enables it.
+
+**Schedules.** `backup_policies` holds a service's calendar, target, `keep_last`, `keep_daily_days` and whether scheduled backups are verified. The panel renders `maurice-backup-<env>-<service>.timer` and `.service` into the workspace user's `~/.config/systemd/user/` (Quadlet reads only container units) and enables the timer (`Persistent=true`). The oneshot service runs `maurice backup fire <service-id>`, which connects to the panel's Unix socket `/run/maurice/backup.sock`; the panel identifies the caller by `SO_PEERCRED` and runs the backup only for a service of that uid's workspace that has a schedule. Retention runs only after a successful upload and, when the policy verifies, a passed verification; it considers that service's successful backups on that target, never deletes the newest, keeps the newest N and the newest of each of the last D days, and leaves backups that failed verification for an operator.
+
+**Kinds.** `backups.kind` (`postgres`) and the manifest's `kind` select the engine; the tables carry nothing PostgreSQL-specific beyond the manifest JSON. A Dragonfly/Redis snapshot or a volume tarball adds a value to the check constraint and an engine module, not columns.
+
+**Authorization.** Targets: apply scope, administrators (a target decides where a workspace's data goes). Run and verify: apply scope in the workspace, any environment (non-destructive; bots may back up prod). Schedules: apply in the service's environment. Restore plans: plan scope there; applying them: apply there. Every call writes an audit row; timer runs write one as `timer:<unix user>`.
+
+## Alternatives considered
+
+- **A Rust S3 client in the panel** (aws-sdk-s3, or a hand-written SigV4 multipart uploader). Keeps one fewer image, but adds a large dependency (or a security-sensitive protocol implementation) to the root process, puts every credential's plaintext in root's memory for the whole transfer, and makes each provider quirk (R2 regions, path style, bucket checks) our code. rclone is battle-tested against all of them, runs unprivileged as the workspace user, and the panel still sees every byte for hashing.
+- **aws-cli or `mc` as the helper.** aws-cli is ~5× larger and needs a known size or temp file for multipart streaming; `mc` is MinIO-specific in behaviour and its images are no longer published.
+- **Dump to a temp file in the workspace home, then upload.** Simpler retries, but needs free disk the size of the dump next to the database on the same host. Streaming needs none; a failed upload is retried by running the backup again.
+- **Row counts from statistics (`pg_class.reltuples`) or counted separately after the dump.** Cheap, but approximate or from a different moment, so a mismatch would prove nothing. Counting inside the exported snapshot is exact; it costs a sequential scan per table, acceptable for the databases at hand.
+- **In-place restore with `pg_restore --clean`.** No side database, but objects created after the backup survive, a failure half-way leaves a mixed database, and dropping objects under live connections blocks. The side database plus rename swap is all-or-nothing and keeps the old copy until the swap succeeded.
+- **The panel's own scheduler instead of systemd timers.** Fewer moving parts, but schedules would be invisible to `systemctl list-timers`, would not catch up after downtime (`Persistent=`), and would break the rule that what runs on a host is a unit file you can read.
+- **A host-level default target.** Convenient, but its credentials would be pushed into every workspace user that uses it, letting one compromised workspace read (or delete) every other workspace's backups. Deferred until targets can carry per-workspace scoped keys.
+
+## Consequences
+
+- A backup needs the rclone image in the workspace user's storage (pulled on first use) and egress from the environment network to the endpoint.
+- Only the service's own database (`POSTGRES_DB`) is dumped; roles and other databases in the cluster are not (`pg_dumpall --globals-only` is a follow-up). Database-level settings (`ALTER DATABASE … SET`, grants on the database) are not carried by `pg_dump` without `--create` and are lost by an in-place restore.
+- Plans still apply synchronously: an in-place restore of a large database holds the apply call for its duration. Run and verify return at once and are polled.
+- `count(*)` per table scans every table once per backup and once per verify.
+- Workspace deletion removes backup rows but leaves objects in the bucket; retention and deletion through the panel act only on rows it knows.
+- Deferred: other engines (Dragonfly/Redis, volumes), point-in-time recovery (WAL archiving), encryption at rest client-side (rclone `crypt`), restic-style deduplication, a host-level default target, deleting targets from the API, and scratch restores of services built from a Dockerfile.

@@ -20,6 +20,7 @@ maurice-db = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true, features = ["local-offset"] }
 connectrpc = { workspace = true }
+buffa-types = { workspace = true }
 http = { workspace = true }
 rpassword = { workspace = true }
 anyhow = { workspace = true }

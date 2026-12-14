@@ -101,6 +101,26 @@ The panel writes `~/edge/edge.json` for the workspace edge and reloads it throug
 reload the workspace edge so routes follow the new container name. Ports a service publishes
 directly are carved out of the edge's ranges.
 
+Backups (ADR-013), stateful PostgreSQL services to any S3-compatible bucket. Credentials come from
+`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` or two lines on stdin, never from flags:
+
+```
+marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto]
+marik backup target list <ws>
+marik backup run <svc> [--target main] [--no-wait]     # pg_dump in a snapshot → panel (sha256) → rclone rcat; manifest next to it
+marik backup list <svc> [--all]  /  marik backup get <backup-id>   # per-table row counts from the dump's snapshot
+marik backup verify <backup-id>                        # restore into a scratch container, compare counts with the manifest
+marik backup restore <backup-id> --into-scratch [--name x]     # plan: new service <svc>-r<id8> with the restored database
+marik backup restore <backup-id> --in-place [--skip-safety-backup]   # destructive plan: safety backup, side db, swap
+marik backup schedule <svc> --every daily@03:30 --keep 7 [--keep-daily 30] [--no-verify]  /  --off  /  (no flag: show)
+```
+
+A schedule writes `~/.config/systemd/user/maurice-backup-<env>-<svc>.{timer,service}` for the workspace
+user; the service runs `maurice backup fire <service-id>`, which asks the panel over
+`/run/maurice/backup.sock` (the panel checks the caller's uid). Retention runs after a successful
+and, unless `--no-verify`, verified backup. Uploads go through the pinned `docker.io/rclone/rclone`
+image as the workspace user, on the service's environment network.
+
 Roles: `viewer` reads, `operator` plans everywhere and applies in `dev`, `admin` does everything
 including users, tokens and environments. Apply in `prod` and `staging` needs an admin behind a
 human token; tokens for bots are created with "human" off. Every state change writes an audit row

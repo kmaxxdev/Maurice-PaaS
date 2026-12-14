@@ -34,6 +34,10 @@ pub struct State {
     pub acme_email: Option<String>,
     /// Where the host edge config lives.
     pub host_edge_dir: String,
+    /// The maurice binary, as backup timer units call it.
+    pub maurice_bin: String,
+    /// One backup operation at a time per service.
+    pub backup_locks: crate::backups::Locks,
 }
 
 impl State {
@@ -47,6 +51,8 @@ impl State {
             internal_addr: None,
             acme_email: None,
             host_edge_dir: "/etc/maurice/edge".into(),
+            maurice_bin: "/usr/local/bin/maurice".into(),
+            backup_locks: Default::default(),
         }
     }
 }
@@ -142,6 +148,12 @@ pub enum PlanPayload {
         workspace_id: Uuid,
         environment: String,
         op: crate::edge::EdgeOp,
+    },
+    /// Restore a backup into a scratch service or in place (ADR-013).
+    Backup {
+        workspace_id: Uuid,
+        environment: String,
+        op: crate::backups::BackupOp,
     },
 }
 
@@ -264,6 +276,8 @@ fn change_kind(kind: &str) -> planned_change::Kind {
         "set_secret" => planned_change::Kind::KIND_SET_SECRET,
         "build_image" => planned_change::Kind::KIND_BUILD_IMAGE,
         "move_service" => planned_change::Kind::KIND_MOVE_SERVICE,
+        "backup" => planned_change::Kind::KIND_BACKUP,
+        "restore" => planned_change::Kind::KIND_RESTORE,
         _ => planned_change::Kind::KIND_UNSPECIFIED,
     }
 }
@@ -421,7 +435,7 @@ impl Loaded {
     fn shared_secret_id(&self, name: &str) -> Option<Uuid> {
         self.secret_ids.get(&(None, name.to_string())).copied()
     }
-    fn core(&self) -> maurice_core::Workspace {
+    pub(crate) fn core(&self) -> maurice_core::Workspace {
         model_map::workspace_to_core(
             &self.ws,
             &self.environments,
@@ -498,7 +512,7 @@ pub(crate) async fn load(state: &State, workspace_id: Uuid) -> Result<Loaded, Co
 }
 
 /// Render every unit of a service against the full workspace model.
-fn render_units(
+pub(crate) fn render_units(
     ws: &maurice_core::Workspace,
     env: CoreEnv,
     svc: &maurice_core::Service,
@@ -2153,9 +2167,12 @@ fn event(i: usize, status: apply_event::Status, detail: impl Into<String>) -> Ap
     }
 }
 
-async fn execute(
+/// Apply a plan's payload; `by` names the caller for records kept outside the audit
+/// log (backup jobs).
+pub(crate) async fn execute(
     state: &State,
     plan_id: Uuid,
+    by: &str,
     payload: PlanPayload,
     events: &mut Vec<ApplyEvent>,
 ) -> anyhow::Result<()> {
@@ -2604,6 +2621,14 @@ async fn execute(
         } => {
             crate::edge::execute_edge(state, workspace_id, op, events).await?;
         }
+        PlanPayload::Backup {
+            workspace_id,
+            environment,
+            op,
+        } => {
+            crate::backups::execute_op(state, plan_id, workspace_id, &environment, op, events, by)
+                .await?;
+        }
         PlanPayload::DeleteService {
             workspace_id,
             environment: _,
@@ -2633,6 +2658,12 @@ async fn execute(
                 events.push(event(i + 1, DONE, f.clone()));
             }
             state.agent.daemon_reload(&user).await?;
+            // A schedule of the deleted service would only fire into an error.
+            if let Some(stem) = unit.strip_suffix(".service")
+                && let Err(e) = crate::backups::remove_schedule_units(state, &user, stem).await
+            {
+                tracing::warn!(error = %e, "backup timer of a deleted service not removed");
+            }
             let had_routes = state
                 .store
                 .get_service(service_id)
@@ -2726,6 +2757,9 @@ impl Plans for PlansSvc {
             | PlanPayload::EdgeChange { environment, .. } => {
                 Need::apply().env_opt(CoreEnv::parse(environment))
             }
+            PlanPayload::Backup { environment, .. } => {
+                crate::backups::need_apply_restore(CoreEnv::parse(environment))
+            }
         };
         let need = if row.workspace_id.is_nil() {
             need
@@ -2754,7 +2788,15 @@ impl Plans for PlansSvc {
         // Alpha executes synchronously and streams the recorded events; a live
         // channel replaces this once applies take more than a few seconds.
         let mut events = Vec::new();
-        match execute(&self.state, row.id, stored.payload, &mut events).await {
+        match execute(
+            &self.state,
+            row.id,
+            &caller.name(),
+            stored.payload,
+            &mut events,
+        )
+        .await
+        {
             Ok(()) => {
                 self.state
                     .store

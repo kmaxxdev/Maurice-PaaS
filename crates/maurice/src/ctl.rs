@@ -658,7 +658,7 @@ fn print_json<T: serde::Serialize>(v: &T) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn print_plan(p: &Plan) {
+pub(crate) fn print_plan(p: &Plan) {
     println!(
         "plan {}{}",
         p.id,

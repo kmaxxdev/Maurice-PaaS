@@ -66,6 +66,10 @@ message PlannedChange {
     KIND_BUILD_IMAGE = 11;
     // An existing service changes project.
     KIND_MOVE_SERVICE = 12;
+    // A backup is taken (the safety backup before an in-place restore).
+    KIND_BACKUP = 13;
+    // A backup is restored into a database.
+    KIND_RESTORE = 14;
   }
   Kind kind = 1;
   // Human-readable target, e.g. "ws-shop/web.container".
