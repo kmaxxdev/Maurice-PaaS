@@ -3,6 +3,7 @@
 //! confirmation on destructive actions, `maurice-odysseus-stella` for forced,
 //! scripted recovery behind an extra guard.
 
+mod backup_cmd;
 mod ctl;
 mod host;
 mod resolve;
@@ -90,6 +91,11 @@ enum Command {
     Route {
         #[command(subcommand)]
         command: ctl::RouteCommand,
+    },
+    /// Backups of stateful services to S3-compatible storage (through the panel).
+    Backup {
+        #[command(subcommand)]
+        command: backup_cmd::BackupCommand,
     },
     /// Render the Quadlet units a workspace definition would produce, without touching the host.
     Render {
@@ -184,6 +190,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Secret { command } => ctl::secret(command, &cli.server, tier).await?,
         Command::Project { command } => ctl::project(command, &cli.server, tier).await?,
         Command::Route { command } => ctl::route(command, &cli.server, tier).await?,
+        Command::Backup { command } => backup_cmd::run(command, &cli.server, tier).await?,
         Command::Serve {
             listen,
             database_url,
@@ -230,6 +237,11 @@ async fn run() -> anyhow::Result<()> {
                 .or_else(|| read_env_file_var("/etc/maurice/maurice.env", "MAURICE_INTERNAL_ADDR"))
                 .map(|a| a.parse())
                 .transpose()?;
+            if let Ok(bin) = std::env::var("MAURICE_BIN")
+                && !bin.is_empty()
+            {
+                state.maurice_bin = bin;
+            }
             state.acme_email = std::env::var("MAURICE_ACME_EMAIL")
                 .ok()
                 .or_else(|| read_env_file_var("/etc/maurice/maurice.env", "MAURICE_ACME_EMAIL"))
@@ -238,7 +250,25 @@ async fn run() -> anyhow::Result<()> {
                 range = format!("{}-{}", state.port_range.0, state.port_range.1),
                 "workspace port blocks"
             );
+            match state.store.fail_interrupted_backups().await {
+                Ok(0) => {}
+                Ok(n) => tracing::warn!(n, "backups interrupted by the last stop marked failed"),
+                Err(e) => tracing::warn!(error = %e, "checking for interrupted backups"),
+            }
             let state = Arc::new(state);
+            if !dry_run {
+                let s = state.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = maurice_api::backups::trigger::serve(
+                        s,
+                        maurice_api::backups::trigger::TRIGGER_SOCKET,
+                    )
+                    .await
+                    {
+                        tracing::error!(error = %e, "backup trigger socket; scheduled backups will fail");
+                    }
+                });
+            }
             let app = maurice_api::app(state);
             let listener = tokio::net::TcpListener::bind(&listen).await?;
             tracing::info!(%listen, %tier, "maurice serving");

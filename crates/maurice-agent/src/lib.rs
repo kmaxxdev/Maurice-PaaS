@@ -128,6 +128,50 @@ pub trait Agent: Send + Sync {
         timeout: std::time::Duration,
     ) -> Result<ExecOutput>;
 
+    // --- streams for backups (ADR-013), all as the workspace user ---
+    /// Start a command in the running container of a service (or of a scratch
+    /// container, by the same `maurice.unit` label) with piped stdin and stdout, for
+    /// `pg_dump`, `pg_restore` and a `psql` session that holds a snapshot. Like
+    /// [`Agent::exec_in_service`], but streaming; systemd stops it after `max`.
+    async fn spawn_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        max: std::time::Duration,
+    ) -> Result<StreamingProcess>;
+    /// Run a one-shot helper container (only images in [`HELPER_IMAGES`]) with piped
+    /// stdio and no log driver, so a dump streamed through it never reaches the
+    /// journal. Credentials come from podman secrets of the user, by name.
+    async fn spawn_helper(
+        &self,
+        user: &UserRef,
+        run: &HelperRun,
+        max: std::time::Duration,
+    ) -> Result<StreamingProcess>;
+    /// Start a throwaway container without network (a verify restores into it).
+    async fn start_scratch(&self, user: &UserRef, spec: &ScratchSpec) -> Result<()>;
+    /// Remove a scratch container and its anonymous volumes; absent is fine.
+    async fn remove_scratch(&self, user: &UserRef, name: &str) -> Result<()>;
+
+    // --- systemd user units outside Quadlet (backup timers), `maurice-*` names only ---
+    async fn write_user_systemd_unit(
+        &self,
+        user: &UserRef,
+        file_name: &str,
+        content: &str,
+    ) -> Result<()>;
+    async fn remove_user_systemd_unit(&self, user: &UserRef, file_name: &str) -> Result<()>;
+    async fn read_user_systemd_unit(
+        &self,
+        user: &UserRef,
+        file_name: &str,
+    ) -> Result<Option<String>>;
+    /// `systemctl --user enable --now <timer>`.
+    async fn enable_timer(&self, user: &UserRef, timer: &str) -> Result<()>;
+    /// `systemctl --user disable --now <timer>`.
+    async fn disable_timer(&self, user: &UserRef, timer: &str) -> Result<()>;
+
     // --- the host edge: files under /etc/maurice and a rootful container ---
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()>;
     async fn read_host_file(&self, path: &str) -> Result<Option<String>>;
@@ -208,6 +252,189 @@ pub fn validate_exec_command(command: &[String]) -> Result<()> {
         Err(AgentError::Refused(
             "command must name a program, without NUL bytes, at most 64 KiB".into(),
         ))
+    }
+}
+
+/// Something to write a process's stdin to.
+pub type ByteSink = Box<dyn tokio::io::AsyncWrite + Send + Unpin>;
+/// Something to read a process's stdout from.
+pub type ByteSource = Box<dyn tokio::io::AsyncRead + Send + Unpin>;
+
+/// How a streamed process ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExitInfo {
+    /// Exit status; -1 when killed by a signal.
+    pub code: i32,
+    /// The last [`STDERR_TAIL`] bytes of stderr, lossily decoded.
+    pub stderr: String,
+}
+
+impl ExitInfo {
+    pub fn success(&self) -> bool {
+        self.code == 0
+    }
+}
+
+/// Bytes of stderr kept for a streamed process.
+pub const STDERR_TAIL: usize = 16 * 1024;
+
+/// A running process with piped stdio. Dropping it (or `exit` before it resolves)
+/// kills the local end; systemd's `RuntimeMaxSec=` bounds the remote one.
+pub struct StreamingProcess {
+    /// `None` when the process was started without stdin.
+    pub stdin: Option<ByteSink>,
+    pub stdout: ByteSource,
+    pub exit: std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExitInfo>> + Send>>,
+}
+
+/// The rclone image backups upload and download through, pinned.
+pub const RCLONE_IMAGE: &str = "docker.io/rclone/rclone:1.76.1";
+/// Images [`Agent::spawn_helper`] may run.
+pub const HELPER_IMAGES: &[&str] = &[RCLONE_IMAGE];
+
+/// A one-shot helper container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperRun {
+    pub image: String,
+    /// Podman network to join (the service's environment network).
+    pub network: String,
+    /// Non-secret environment, `KEY=value`.
+    pub env: Vec<(String, String)>,
+    /// `(podman secret name, environment variable)`: delivered with
+    /// `--secret <name>,type=env,target=<var>`, never on a command line.
+    pub secrets: Vec<(String, String)>,
+    pub args: Vec<String>,
+    /// Keep stdin open (`-i`) for an upload.
+    pub stdin: bool,
+}
+
+/// Names scratch containers must carry, so the agent never removes anything else.
+pub const SCRATCH_PREFIX: &str = "mrk-scratch-";
+
+/// A throwaway container: no network, removed when stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScratchSpec {
+    /// `mrk-scratch-…`; also its `maurice.unit` label.
+    pub name: String,
+    pub image: String,
+    pub env: Vec<(String, String)>,
+}
+
+/// `KEY` of an environment entry: `[A-Za-z_][A-Za-z0-9_]*`.
+pub fn validate_env_key(k: &str) -> Result<()> {
+    let ok = k.len() <= 128
+        && k.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!(
+            "invalid environment key '{k}'"
+        )))
+    }
+}
+
+fn validate_env_entries(env: &[(String, String)]) -> Result<()> {
+    for (k, v) in env {
+        validate_env_key(k)?;
+        if v.contains(['\n', '\0']) || v.len() > 4096 {
+            return Err(AgentError::Refused(format!("invalid value for {k}")));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_helper(run: &HelperRun) -> Result<()> {
+    if !HELPER_IMAGES.contains(&run.image.as_str()) {
+        return Err(AgentError::Refused(format!(
+            "image '{}' is not a helper image",
+            run.image
+        )));
+    }
+    let net_ok = !run.network.is_empty()
+        && run.network.len() <= 63
+        && run
+            .network
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !net_ok {
+        return Err(AgentError::Refused(format!(
+            "invalid network '{}'",
+            run.network
+        )));
+    }
+    validate_env_entries(&run.env)?;
+    for (name, target) in &run.secrets {
+        host::validate_secret_name(name)?;
+        validate_env_key(target)?;
+    }
+    if run.args.iter().any(|a| a.contains('\0') || a.len() > 4096) {
+        return Err(AgentError::Refused("invalid helper argument".into()));
+    }
+    Ok(())
+}
+
+pub fn validate_scratch_name(name: &str) -> Result<()> {
+    let ok = name.len() <= 63
+        && name.len() > SCRATCH_PREFIX.len()
+        && name.starts_with(SCRATCH_PREFIX)
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!(
+            "invalid scratch container name '{name}'"
+        )))
+    }
+}
+
+pub fn validate_scratch(spec: &ScratchSpec) -> Result<()> {
+    validate_scratch_name(&spec.name)?;
+    let image_ok = !spec.image.is_empty()
+        && spec.image.len() <= 255
+        && !spec.image.starts_with('-')
+        && spec
+            .image
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"./:-_@".contains(&b));
+    if !image_ok {
+        return Err(AgentError::Refused(format!(
+            "invalid image '{}'",
+            spec.image
+        )));
+    }
+    validate_env_entries(&spec.env)
+}
+
+/// Unit files Maurice may write to a user's systemd directory: `maurice-*.timer` or
+/// `maurice-*.service`, one path component.
+pub fn validate_user_systemd_unit(file_name: &str) -> Result<()> {
+    let ok = file_name.starts_with("maurice-")
+        && file_name.len() <= 128
+        && (file_name.ends_with(".timer") || file_name.ends_with(".service"))
+        && file_name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        && !file_name.contains("..");
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!(
+            "invalid user unit '{file_name}'"
+        )))
+    }
+}
+
+pub fn validate_timer_name(timer: &str) -> Result<()> {
+    validate_user_systemd_unit(timer)?;
+    if timer.ends_with(".timer") {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!("'{timer}' is not a timer")))
     }
 }
 
@@ -330,6 +557,44 @@ pub enum Op {
         unit_stem: String,
         command: Vec<String>,
     },
+    /// Command lines only; the bytes streamed are not recorded.
+    SpawnInService {
+        user: String,
+        unit_stem: String,
+        command: Vec<String>,
+    },
+    /// Secrets are recorded by name.
+    SpawnHelper {
+        user: String,
+        image: String,
+        args: Vec<String>,
+    },
+    StartScratch {
+        user: String,
+        name: String,
+        image: String,
+    },
+    RemoveScratch {
+        user: String,
+        name: String,
+    },
+    WriteUserSystemdUnit {
+        user: String,
+        file_name: String,
+        content: String,
+    },
+    RemoveUserSystemdUnit {
+        user: String,
+        file_name: String,
+    },
+    EnableTimer {
+        user: String,
+        timer: String,
+    },
+    DisableTimer {
+        user: String,
+        timer: String,
+    },
     WriteHostFile {
         path: String,
         content: String,
@@ -338,6 +603,17 @@ pub enum Op {
         container: String,
         args: Vec<String>,
     },
+}
+
+impl StreamingProcess {
+    /// A process that already ended successfully with no output (dry runs, tests).
+    pub fn finished() -> Self {
+        Self {
+            stdin: Some(Box::new(tokio::io::sink())),
+            stdout: Box::new(tokio::io::empty()),
+            exit: Box::pin(async { Ok(ExitInfo::default()) }),
+        }
+    }
 }
 
 /// Records operations instead of performing them.
@@ -523,6 +799,98 @@ impl Agent for DryRunAgent {
         });
         Ok(ExecOutput::default())
     }
+    async fn spawn_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        _max: std::time::Duration,
+    ) -> Result<StreamingProcess> {
+        validate_exec_command(command)?;
+        self.record(Op::SpawnInService {
+            user: user.name.clone(),
+            unit_stem: unit_stem.into(),
+            command: command.to_vec(),
+        });
+        Ok(StreamingProcess::finished())
+    }
+    async fn spawn_helper(
+        &self,
+        user: &UserRef,
+        run: &HelperRun,
+        _max: std::time::Duration,
+    ) -> Result<StreamingProcess> {
+        validate_helper(run)?;
+        self.record(Op::SpawnHelper {
+            user: user.name.clone(),
+            image: run.image.clone(),
+            args: run.args.clone(),
+        });
+        Ok(StreamingProcess::finished())
+    }
+    async fn start_scratch(&self, user: &UserRef, spec: &ScratchSpec) -> Result<()> {
+        validate_scratch(spec)?;
+        self.record(Op::StartScratch {
+            user: user.name.clone(),
+            name: spec.name.clone(),
+            image: spec.image.clone(),
+        });
+        Ok(())
+    }
+    async fn remove_scratch(&self, user: &UserRef, name: &str) -> Result<()> {
+        validate_scratch_name(name)?;
+        self.record(Op::RemoveScratch {
+            user: user.name.clone(),
+            name: name.into(),
+        });
+        Ok(())
+    }
+    async fn write_user_systemd_unit(
+        &self,
+        user: &UserRef,
+        file_name: &str,
+        content: &str,
+    ) -> Result<()> {
+        validate_user_systemd_unit(file_name)?;
+        self.record(Op::WriteUserSystemdUnit {
+            user: user.name.clone(),
+            file_name: file_name.into(),
+            content: content.into(),
+        });
+        Ok(())
+    }
+    async fn remove_user_systemd_unit(&self, user: &UserRef, file_name: &str) -> Result<()> {
+        validate_user_systemd_unit(file_name)?;
+        self.record(Op::RemoveUserSystemdUnit {
+            user: user.name.clone(),
+            file_name: file_name.into(),
+        });
+        Ok(())
+    }
+    async fn read_user_systemd_unit(
+        &self,
+        _user: &UserRef,
+        file_name: &str,
+    ) -> Result<Option<String>> {
+        validate_user_systemd_unit(file_name)?;
+        Ok(None)
+    }
+    async fn enable_timer(&self, user: &UserRef, timer: &str) -> Result<()> {
+        validate_timer_name(timer)?;
+        self.record(Op::EnableTimer {
+            user: user.name.clone(),
+            timer: timer.into(),
+        });
+        Ok(())
+    }
+    async fn disable_timer(&self, user: &UserRef, timer: &str) -> Result<()> {
+        validate_timer_name(timer)?;
+        self.record(Op::DisableTimer {
+            user: user.name.clone(),
+            timer: timer.into(),
+        });
+        Ok(())
+    }
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()> {
         validate_host_path(path)?;
         self.record(Op::WriteHostFile {
@@ -548,6 +916,66 @@ impl Agent for DryRunAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn helper() -> HelperRun {
+        HelperRun {
+            image: RCLONE_IMAGE.into(),
+            network: "shop-prod".into(),
+            env: vec![("RCLONE_CONFIG_T_TYPE".into(), "s3".into())],
+            secrets: vec![(
+                "mrk-bk-main-akid".into(),
+                "RCLONE_CONFIG_T_ACCESS_KEY_ID".into(),
+            )],
+            args: vec!["rcat".into(), "t:bucket/key".into()],
+            stdin: true,
+        }
+    }
+
+    #[test]
+    fn helpers_are_limited_to_known_images() {
+        assert!(validate_helper(&helper()).is_ok());
+        let mut h = helper();
+        h.image = "docker.io/library/alpine:3".into();
+        assert!(validate_helper(&h).is_err());
+        let mut h = helper();
+        h.network = "host; rm".into();
+        assert!(validate_helper(&h).is_err());
+        let mut h = helper();
+        h.env.push(("BAD KEY".into(), "x".into()));
+        assert!(validate_helper(&h).is_err());
+        let mut h = helper();
+        h.env.push(("K".into(), "line\nbreak".into()));
+        assert!(validate_helper(&h).is_err());
+        let mut h = helper();
+        h.secrets.push(("bad/name".into(), "K".into()));
+        assert!(validate_helper(&h).is_err());
+    }
+
+    #[test]
+    fn scratch_and_user_units() {
+        let spec = |name: &str, image: &str| ScratchSpec {
+            name: name.into(),
+            image: image.into(),
+            env: vec![("POSTGRES_HOST_AUTH_METHOD".into(), "trust".into())],
+        };
+        assert!(
+            validate_scratch(&spec(
+                "mrk-scratch-v-0193a5f0",
+                "docker.io/library/postgres:18-alpine"
+            ))
+            .is_ok()
+        );
+        assert!(validate_scratch(&spec("prod-postgres", "postgres")).is_err());
+        assert!(validate_scratch(&spec("mrk-scratch-", "postgres")).is_err());
+        assert!(validate_scratch(&spec("mrk-scratch-x", "--privileged")).is_err());
+        assert!(validate_scratch(&spec("mrk-scratch-x", "a b")).is_err());
+        assert!(validate_user_systemd_unit("maurice-backup-prod-postgres.timer").is_ok());
+        assert!(validate_user_systemd_unit("maurice-backup-prod-postgres.service").is_ok());
+        assert!(validate_user_systemd_unit("evil.service").is_err());
+        assert!(validate_user_systemd_unit("maurice-../x.timer").is_err());
+        assert!(validate_user_systemd_unit("maurice-x.socket").is_err());
+        assert!(validate_timer_name("maurice-backup-prod-postgres.service").is_err());
+    }
 
     #[test]
     fn exec_commands() {

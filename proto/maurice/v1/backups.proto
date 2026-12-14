@@ -1,0 +1,185 @@
+syntax = "proto3";
+
+package maurice.v1;
+
+import "google/protobuf/timestamp.proto";
+import "maurice/v1/common.proto";
+
+// An S3-compatible bucket a workspace backs up to (AWS, Cloudflare R2, Garage,
+// MinIO, ...). The access key and secret are write-only: stored encrypted, pushed to
+// podman as secrets of the workspace user when a backup runs, never returned.
+message BackupTarget {
+  string id = 1;
+  string workspace_id = 2;
+  string name = 3;
+  // https://s3.eu-central-1.amazonaws.com, https://<account>.r2.cloudflarestorage.com, ...
+  string endpoint = 4;
+  string bucket = 5;
+  // Key prefix inside the bucket; objects go to <prefix>/<workspace>/<env>/<service>/.
+  string prefix = 6;
+  // Signing region; empty = the client's default (us-east-1). R2 uses "auto".
+  string region = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message SetBackupTargetRequest {
+  string workspace_id = 1;
+  string name = 2;
+  string endpoint = 3;
+  string bucket = 4;
+  string prefix = 5;
+  string region = 6;
+  string access_key_id = 7;
+  string secret_access_key = 8;
+}
+message ListBackupTargetsRequest {
+  string workspace_id = 1;
+}
+message ListBackupTargetsResponse {
+  repeated BackupTarget targets = 1;
+}
+
+enum BackupStatus {
+  BACKUP_STATUS_UNSPECIFIED = 0;
+  BACKUP_STATUS_RUNNING = 1;
+  BACKUP_STATUS_SUCCEEDED = 2;
+  BACKUP_STATUS_FAILED = 3;
+}
+
+enum VerifyStatus {
+  VERIFY_STATUS_UNSPECIFIED = 0;
+  // Never verified.
+  VERIFY_STATUS_NONE = 1;
+  VERIFY_STATUS_RUNNING = 2;
+  VERIFY_STATUS_PASSED = 3;
+  VERIFY_STATUS_FAILED = 4;
+}
+
+message TableRows {
+  string schema = 1;
+  string table = 2;
+  uint64 rows = 3;
+}
+
+message Backup {
+  string id = 1;
+  string workspace_id = 2;
+  // Empty once the service was deleted; the names below stay.
+  string service_id = 3;
+  string service = 4;
+  Env environment = 5;
+  string target = 6;
+  // "postgres" today.
+  string kind = 7;
+  // manual, schedule or safety (taken before an in-place restore).
+  string trigger = 8;
+  BackupStatus status = 9;
+  // Object keys of the dump and its manifest inside the target's bucket.
+  string object_key = 10;
+  string manifest_key = 11;
+  uint64 size_bytes = 12;
+  string sha256 = 13;
+  // Row counts per table, taken in the same snapshot as the dump.
+  repeated TableRows tables = 14;
+  string error = 15;
+  VerifyStatus verify_status = 16;
+  // One line: how the last verification ended.
+  string verify_summary = 17;
+  google.protobuf.Timestamp verified_at = 18;
+  string created_by = 19;
+  google.protobuf.Timestamp started_at = 20;
+  google.protobuf.Timestamp finished_at = 21;
+  // Retention (or an operator) removed the objects.
+  bool deleted = 22;
+}
+
+message RunBackupRequest {
+  string service_id = 1;
+  // Target name; empty = the service's schedule target, else the workspace's only target.
+  string target = 2;
+}
+message ListBackupsRequest {
+  string service_id = 1;
+  bool include_deleted = 2;
+  // 0 = 50.
+  uint32 limit = 3;
+}
+message ListBackupsResponse {
+  repeated Backup backups = 1;
+}
+message GetBackupRequest {
+  string id = 1;
+}
+message VerifyBackupRequest {
+  string id = 1;
+}
+
+message PlanRestoreRequest {
+  string backup_id = 1;
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    // A new service next to the original, same image and credentials, no published
+    // ports, holding the restored database for inspection.
+    MODE_SCRATCH = 1;
+    // Replace the service's database. Destructive: the plan lists what is replaced and
+    // the dependents that are stopped meanwhile; apply needs what a prod apply needs.
+    MODE_IN_PLACE = 2;
+  }
+  Mode mode = 2;
+  // Scratch: name of the new service; empty = <service>-r<backup id prefix>.
+  string scratch_name = 3;
+  // In place: do not take a safety backup first. The replaced database is then kept
+  // aside under another name instead of being dropped.
+  bool skip_safety_backup = 4;
+}
+
+message BackupSchedule {
+  string service_id = 1;
+  bool enabled = 2;
+  string target = 3;
+  // As given (daily, 6h, daily@03:30, ...) and as systemd reads it.
+  string on_calendar = 4;
+  uint32 keep_last = 5;
+  uint32 keep_daily_days = 6;
+  bool verify = 7;
+  // Timer unit on disk, e.g. maurice-backup-prod-postgres.timer.
+  string timer_unit = 8;
+}
+message SetBackupScheduleRequest {
+  string service_id = 1;
+  // Turn the schedule off: the timer units are removed, the backups stay.
+  bool disable = 2;
+  // hourly, daily, weekly, daily@HH:MM, <N>m, <N>h or a systemd OnCalendar expression.
+  string every = 3;
+  string target = 4;
+  // Retention after each successful (and, with verify, verified) scheduled backup;
+  // both 0 = keep everything.
+  uint32 keep_last = 5;
+  uint32 keep_daily_days = 6;
+  // Restore each scheduled backup into a scratch container and compare row counts.
+  bool verify = 7;
+}
+message GetBackupScheduleRequest {
+  string service_id = 1;
+}
+
+service Backups {
+  // scope: read
+  rpc ListTargets(ListBackupTargetsRequest) returns (ListBackupTargetsResponse);
+  // scope: apply, admin: a target decides where a workspace's data goes.
+  rpc SetTarget(SetBackupTargetRequest) returns (BackupTarget);
+  // scope: read
+  rpc List(ListBackupsRequest) returns (ListBackupsResponse);
+  rpc Get(GetBackupRequest) returns (Backup);
+  rpc GetSchedule(GetBackupScheduleRequest) returns (BackupSchedule);
+  // scope: apply in the workspace (non-destructive, any environment). Starts the
+  // backup and returns at once; poll Get until the status is final.
+  rpc Run(RunBackupRequest) returns (Backup);
+  // scope: apply in the workspace. Restores into a scratch container and compares
+  // row counts with the manifest; poll Get for verify_status.
+  rpc Verify(VerifyBackupRequest) returns (Backup);
+  // scope: plan in the service's environment; applying needs apply there.
+  rpc PlanRestore(PlanRestoreRequest) returns (Plan);
+  // scope: apply in the service's environment: writes and enables the timer units.
+  rpc SetSchedule(SetBackupScheduleRequest) returns (BackupSchedule);
+}

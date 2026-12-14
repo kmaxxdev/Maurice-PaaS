@@ -369,6 +369,61 @@ mod tests {
         async fn podman_exec_root(&self, _: &str, _: &[&str]) -> maurice_agent::Result<String> {
             unimplemented!()
         }
+        async fn spawn_in_service(
+            &self,
+            _: &UserRef,
+            _: &str,
+            _: &[String],
+            _: std::time::Duration,
+        ) -> maurice_agent::Result<maurice_agent::StreamingProcess> {
+            unimplemented!()
+        }
+        async fn spawn_helper(
+            &self,
+            _: &UserRef,
+            _: &maurice_agent::HelperRun,
+            _: std::time::Duration,
+        ) -> maurice_agent::Result<maurice_agent::StreamingProcess> {
+            unimplemented!()
+        }
+        async fn start_scratch(
+            &self,
+            _: &UserRef,
+            _: &maurice_agent::ScratchSpec,
+        ) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
+        async fn remove_scratch(&self, _: &UserRef, _: &str) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
+        async fn write_user_systemd_unit(
+            &self,
+            _: &UserRef,
+            _: &str,
+            _: &str,
+        ) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
+        async fn remove_user_systemd_unit(
+            &self,
+            _: &UserRef,
+            _: &str,
+        ) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
+        async fn read_user_systemd_unit(
+            &self,
+            _: &UserRef,
+            _: &str,
+        ) -> maurice_agent::Result<Option<String>> {
+            unimplemented!()
+        }
+        async fn enable_timer(&self, _: &UserRef, _: &str) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
+        async fn disable_timer(&self, _: &UserRef, _: &str) -> maurice_agent::Result<()> {
+            unimplemented!()
+        }
     }
 
     fn user() -> UserRef {

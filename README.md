@@ -20,7 +20,7 @@ secrets.
 
 > **Status: Alpha.** Workspaces, services from images or Dockerfiles, secrets,
 > plans with apply, logs, live stats and a web UI work end to end on a real Podman
-> host. Not for production yet: no proxy, TLS, auth or backups before MVP. The
+> host. Not for production yet: no proxy, TLS or auth before MVP. The
 > [Alpha guide](https://github.com/kmaxxdev/Maurice-PaaS/wiki/Alpha-Guide) shows
 > everything that works; progress is on the [task board](https://github.com/users/kmaxxdev/projects/1).
 
@@ -33,6 +33,7 @@ secrets.
 - **Plan / apply** for every change, with the unit diff shown before anything is written and a confirmation step for destructive plans.
 - **Secrets** encrypted at rest, delivered through `podman secret`, never written to units or logs.
 - **Closed ports by default**; publishing binds to `127.0.0.1` unless told otherwise, and host port clashes across workspaces are refused.
+- **Backups** of PostgreSQL to any S3-compatible bucket: dump and row counts from one snapshot, a manifest next to the dump, verify by restoring into a scratch container, restore as a plan (scratch copy or in place), systemd timers with retention.
 - **Deploy** waits for the health check; **restart**, **stop**, **logs** with follow, **live CPU, memory and network**, the unit file on disk.
 - **Reboot-safe**: deployed services come back on their own.
 - **Web UI** embedded in the single binary, plus the `marik` / `maurice` CLI with the same capabilities.

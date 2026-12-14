@@ -6,7 +6,8 @@
 
 use crate::{
     Agent, AgentError, BuildResult, BuildSpec, ContainerStats, EXEC_OUTPUT_LIMIT, ExecOutput,
-    JournalLine, NewUser, Result, UnitStatus, UserRef,
+    ExitInfo, HelperRun, JournalLine, NewUser, Result, STDERR_TAIL, ScratchSpec, StreamingProcess,
+    UnitStatus, UserRef,
 };
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ use tokio::process::Command;
 
 /// Where Quadlet looks for user units, relative to the user's home.
 const QUADLET_DIR: &str = ".config/containers/systemd";
+/// Plain systemd user units (backup timers), relative to the user's home.
+const USER_UNIT_DIR: &str = ".config/systemd/user";
 
 pub struct HostAgent {
     /// Shell for workspace users; they never log in interactively.
@@ -144,6 +147,97 @@ impl HostAgent {
             .wait_with_output()
             .await
             .map_err(|e| AgentError::Host(e.to_string()))
+    }
+
+    /// Start a command through `systemd-run -M user@ --user --pipe` with piped stdio
+    /// and return at once. stderr is drained in the background (its tail is kept) so
+    /// a chatty process never blocks on it while the caller reads stdout.
+    fn spawn_as_user(
+        &self,
+        user: &UserRef,
+        flags: &[&str],
+        args: &[&str],
+        with_stdin: bool,
+    ) -> Result<StreamingProcess> {
+        let machine = format!("{}@", user.name);
+        let mut full = vec![
+            "--quiet",
+            "--wait",
+            "--pipe",
+            "--collect",
+            "-M",
+            machine.as_str(),
+            "--user",
+        ];
+        full.extend_from_slice(flags);
+        full.extend_from_slice(args);
+        tracing::debug!(?full, "systemd-run (streaming)");
+        let mut child = Command::new("systemd-run")
+            .args(&full)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C")
+            .stdin(if with_stdin {
+                std::process::Stdio::piped()
+            } else {
+                std::process::Stdio::null()
+            })
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| AgentError::Host(format!("systemd-run: {e}")))?;
+        let stdin = child.stdin.take().map(|s| Box::new(s) as crate::ByteSink);
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AgentError::Host("no stdout".into()))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AgentError::Host("no stderr".into()))?;
+        let tail = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut kept: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        kept.extend_from_slice(&buf[..n]);
+                        if kept.len() > 2 * STDERR_TAIL {
+                            kept.drain(..kept.len() - STDERR_TAIL);
+                        }
+                    }
+                }
+            }
+            if kept.len() > STDERR_TAIL {
+                kept.drain(..kept.len() - STDERR_TAIL);
+            }
+            String::from_utf8_lossy(&kept).into_owned()
+        });
+        let exit = Box::pin(async move {
+            let status = child
+                .wait()
+                .await
+                .map_err(|e| AgentError::Host(e.to_string()))?;
+            let stderr = tail.await.unwrap_or_default();
+            Ok(ExitInfo {
+                code: status.code().unwrap_or(-1),
+                stderr,
+            })
+        });
+        Ok(StreamingProcess {
+            stdin,
+            stdout: Box::new(stdout),
+            exit,
+        })
+    }
+
+    /// `(gid, systemd user unit dir)` of a verified workspace user.
+    async fn user_unit_dir(&self, user: &UserRef) -> Result<(u32, PathBuf)> {
+        let (gid, home) = self.home_of(user).await?;
+        Ok((gid, home.join(USER_UNIT_DIR)))
     }
 
     /// Name of the running container of a unit (`maurice.unit` label), if any.
@@ -1053,6 +1147,205 @@ impl Agent for HostAgent {
             timed_out,
             truncated: t1 || t2,
         })
+    }
+
+    async fn spawn_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        max: std::time::Duration,
+    ) -> Result<StreamingProcess> {
+        crate::validate_exec_command(command)?;
+        let Some(container) = self.running_container(user, unit_stem).await? else {
+            return Err(AgentError::Refused(format!(
+                "{unit_stem} has no running container"
+            )));
+        };
+        crate::validate_container_name(&container)?;
+        let memlock = self.container_memlock(user, &container).await?;
+        let max = format!("RuntimeMaxSec={}", max.as_secs().max(1));
+        let mut flags = vec!["-p", max.as_str()];
+        if let Some(m) = &memlock {
+            flags.extend(["-p", m.as_str()]);
+        }
+        let mut args: Vec<&str> = vec!["podman", "exec", "-i", &container];
+        args.extend(command.iter().map(String::as_str));
+        tracing::info!(user = %user.name, unit_stem, program = %command[0], "streaming exec in service");
+        self.spawn_as_user(user, &flags, &args, true)
+    }
+
+    async fn spawn_helper(
+        &self,
+        user: &UserRef,
+        run: &HelperRun,
+        max: std::time::Duration,
+    ) -> Result<StreamingProcess> {
+        crate::validate_helper(run)?;
+        let max = format!("RuntimeMaxSec={}", max.as_secs().max(1));
+        let network = format!("--network={}", run.network);
+        let env: Vec<String> = run.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let secrets: Vec<String> = run
+            .secrets
+            .iter()
+            .map(|(name, target)| format!("{name},type=env,target={target}"))
+            .collect();
+        let mut args: Vec<&str> = vec![
+            "podman",
+            "run",
+            "--rm",
+            // No log driver: the bytes streamed through stdout (a dump on download)
+            // must not be copied into the journal.
+            "--log-driver=none",
+            "--pull=missing",
+            &network,
+        ];
+        if run.stdin {
+            args.push("-i");
+        }
+        for e in &env {
+            args.extend(["-e", e.as_str()]);
+        }
+        for s in &secrets {
+            args.extend(["--secret", s.as_str()]);
+        }
+        args.push(&run.image);
+        args.extend(run.args.iter().map(String::as_str));
+        tracing::info!(user = %user.name, image = %run.image, args = ?run.args, "helper container");
+        self.spawn_as_user(user, &["-p", max.as_str()], &args, run.stdin)
+    }
+
+    async fn start_scratch(&self, user: &UserRef, spec: &ScratchSpec) -> Result<()> {
+        crate::validate_scratch(spec)?;
+        // The container runs in the foreground of a transient user unit of its own: a
+        // detached `podman run -d` inside a `systemd-run --wait` would be killed with
+        // that unit's cgroup. Stopping the unit ends the container; `--rm` removes it
+        // and its anonymous volumes.
+        let machine = format!("{}@", user.name);
+        let unit = format!("--unit={}", spec.name);
+        let max = format!("RuntimeMaxSec={}", 24 * 3600);
+        let label = format!("maurice.unit={}", spec.name);
+        let env: Vec<String> = spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let mut args: Vec<&str> = vec![
+            "--quiet",
+            "--collect",
+            "-M",
+            &machine,
+            "--user",
+            &unit,
+            "-p",
+            &max,
+            "podman",
+            "run",
+            "--rm",
+            "--replace",
+            "--name",
+            &spec.name,
+            "--label",
+            &label,
+            "--label",
+            "maurice.scratch=true",
+            "--network=none",
+            "--pull=missing",
+        ];
+        for e in &env {
+            args.extend(["-e", e.as_str()]);
+        }
+        args.push(&spec.image);
+        self.run("systemd-run", &args).await?;
+        tracing::info!(user = %user.name, name = %spec.name, "scratch container started");
+        Ok(())
+    }
+
+    async fn remove_scratch(&self, user: &UserRef, name: &str) -> Result<()> {
+        crate::validate_scratch_name(name)?;
+        let unit = format!("{name}.service");
+        // Absent when it already ended; the container is removed below either way.
+        let _ = self.user_systemctl(user, &["stop", &unit]).await;
+        self.run_as_user_with_stdin(
+            user,
+            &[
+                "podman",
+                "rm",
+                "--force",
+                "--volumes",
+                "--ignore",
+                "-t",
+                "5",
+                name,
+            ],
+            b"",
+        )
+        .await?;
+        tracing::info!(user = %user.name, name, "scratch container removed");
+        Ok(())
+    }
+
+    async fn write_user_systemd_unit(
+        &self,
+        user: &UserRef,
+        file_name: &str,
+        content: &str,
+    ) -> Result<()> {
+        crate::validate_user_systemd_unit(file_name)?;
+        let (gid, dir) = self.user_unit_dir(user).await?;
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        let (_, home) = self.home_of(user).await?;
+        chown_recursive(&home.join(".config/systemd"), user.uid, gid).await?;
+        let path = dir.join(file_name);
+        let tmp = dir.join(format!(".{file_name}.tmp"));
+        tokio::fs::write(&tmp, content)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        std::os::unix::fs::chown(&tmp, Some(user.uid), Some(gid))
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        tokio::fs::rename(&tmp, &path)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        tracing::info!(user = %user.name, file = %path.display(), "user unit written");
+        Ok(())
+    }
+
+    async fn remove_user_systemd_unit(&self, user: &UserRef, file_name: &str) -> Result<()> {
+        crate::validate_user_systemd_unit(file_name)?;
+        let path = self.user_unit_dir(user).await?.1.join(file_name);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(AgentError::NoSuchUnit(file_name.into()))
+            }
+            Err(e) => Err(AgentError::Host(e.to_string())),
+        }
+    }
+
+    async fn read_user_systemd_unit(
+        &self,
+        user: &UserRef,
+        file_name: &str,
+    ) -> Result<Option<String>> {
+        crate::validate_user_systemd_unit(file_name)?;
+        let path = self.user_unit_dir(user).await?.1.join(file_name);
+        match tokio::fs::read_to_string(&path).await {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(AgentError::Host(e.to_string())),
+        }
+    }
+
+    async fn enable_timer(&self, user: &UserRef, timer: &str) -> Result<()> {
+        crate::validate_timer_name(timer)?;
+        self.user_systemctl(user, &["enable", "--now", timer])
+            .await
+            .map(drop)
+    }
+
+    async fn disable_timer(&self, user: &UserRef, timer: &str) -> Result<()> {
+        crate::validate_timer_name(timer)?;
+        self.user_systemctl(user, &["disable", "--now", timer])
+            .await
+            .map(drop)
     }
 
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()> {

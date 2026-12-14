@@ -12,6 +12,7 @@ fn main() {
         "projects",
         "auth",
         "edge",
+        "backups",
     ]
     .map(|f| format!("{proto_dir}/maurice/v1/{f}.proto"));
     for f in &files {
