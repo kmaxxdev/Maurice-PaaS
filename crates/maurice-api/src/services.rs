@@ -676,10 +676,23 @@ fn requested_environments(envs: &[buffa::EnumValue<Env>]) -> Result<Vec<CoreEnv>
 }
 
 /// Health checks for well-known images so `Notify=healthy` works out of the box.
-fn default_health_cmd(image: Option<&str>) -> Option<String> {
+/// `env_keys` are the service's environment variable names: a PostgreSQL service with
+/// its own `POSTGRES_USER` is probed as that user and database (read from the
+/// container's environment at check time, so secrets work too); probing as the
+/// missing `postgres` role would log `FATAL: role "postgres" does not exist` on
+/// every check.
+fn default_health_cmd<'a>(
+    image: Option<&str>,
+    env_keys: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
     let i = image?;
     if i.contains("postgres") {
-        Some("pg_isready -U postgres".into())
+        let own_user = env_keys.into_iter().any(|k| k == "POSTGRES_USER");
+        Some(if own_user {
+            r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#.into()
+        } else {
+            "pg_isready -U postgres".into()
+        })
     } else if i.contains("dragonfly") || i.contains("valkey") || i.contains("redis") {
         Some("redis-cli ping".into())
     } else {
@@ -1372,7 +1385,10 @@ impl Services for ServicesSvc {
         }
         // No health command given: the default for well-known images, as before.
         if row.health_cmd.is_none() {
-            row.health_cmd = default_health_cmd(row.image_ref.as_deref());
+            row.health_cmd = default_health_cmd(
+                row.image_ref.as_deref(),
+                env_vars.iter().map(|e| e.key.as_str()),
+            );
         }
 
         // Validate the workspace as it would be after the change.
@@ -2706,5 +2722,33 @@ impl Plans for PlansSvc {
         } else {
             Err(not_found("plan", req.id))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_health_cmd;
+
+    #[test]
+    fn postgres_default_health_follows_its_own_user() {
+        let image = Some("docker.io/library/postgres:18-alpine");
+        assert_eq!(
+            default_health_cmd(image, ["POSTGRES_PASSWORD"]).as_deref(),
+            Some("pg_isready -U postgres"),
+            "without POSTGRES_USER the unit stays as before"
+        );
+        assert_eq!(
+            default_health_cmd(image, ["POSTGRES_USER", "POSTGRES_DB"]).as_deref(),
+            Some(r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#)
+        );
+        assert_eq!(
+            default_health_cmd(
+                Some("docker.dragonflydb.io/dragonflydb/dragonfly"),
+                ["POSTGRES_USER"]
+            )
+            .as_deref(),
+            Some("redis-cli ping")
+        );
+        assert_eq!(default_health_cmd(Some("alpine:3"), []), None);
     }
 }

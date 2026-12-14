@@ -104,7 +104,8 @@ human token; tokens for bots are created with "human" off. Every state change wr
 
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
 `literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
-default for postgres / redis-like images, `none` = off), `healthInterval`, `healthTimeout`,
+default for postgres / redis-like images, `none` = off; for PostgreSQL with its own
+`POSTGRES_USER` the default probes that user and `POSTGRES_DB`), `healthInterval`, `healthTimeout`,
 `healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
 entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them with
 `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`,
