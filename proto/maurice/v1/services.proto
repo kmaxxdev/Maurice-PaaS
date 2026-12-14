@@ -25,6 +25,12 @@ message EnvVar {
     string ref = 3;
     // Delivered through podman secret; only the name is ever written to disk.
     string secret_name = 4;
+    // Text mixed with ${NAME} (variable, secret or built-in; ${NAME:-default},
+    // ${NAME:?message}, $$ for a literal $) and {{service.field}} references, e.g.
+    // "https://${API_HOST}/v1". A value that touches a secret or a credential is
+    // delivered as a podman secret `tpl-<env>-<service>-<key>`, never written into the
+    // unit. Build args take the same syntax but refuse secrets.
+    string template = 5;
   }
 }
 
@@ -76,6 +82,65 @@ message Service {
   repeated string build_inputs = 22;
   // Build sources only: Dockerfile stage to build (`--target`); empty = the last stage.
   string build_target = 23;
+  // Services of the same environment this one starts after (compose `depends_on`).
+  // Rendered as `Wants=` + `After=` (a job only `After=`), so a redeploy of a dependency
+  // never restarts its dependents. A deploy checks each condition first and runs jobs
+  // whose definition changed since their last successful run.
+  repeated Dependency depends_on = 24;
+  // Named volumes, each a Podman volume `<env>-<service>-<name>`. Host paths are not
+  // accepted. Empty on an existing service keeps its volumes; a stateful service with
+  // none gets `data` at the image's data directory, as it always did. A volume left
+  // out of the definition is no longer mounted, but it and its data stay.
+  repeated Volume volumes = 25;
+  Hardening hardening = 26;
+}
+
+enum DependencyCondition {
+  DEPENDENCY_CONDITION_UNSPECIFIED = 0;
+  // The dependency's unit is active.
+  DEPENDENCY_CONDITION_STARTED = 1;
+  // The dependency passes its health check (it must have one).
+  DEPENDENCY_CONDITION_HEALTHY = 2;
+  // The dependency is a job whose current definition ran and exited 0.
+  DEPENDENCY_CONDITION_COMPLETED = 3;
+}
+
+message Dependency {
+  // Name of a service in the same environment.
+  string service = 1;
+  // Unspecified = started, like compose's short form.
+  DependencyCondition condition = 2;
+}
+
+message Volume {
+  // Lowercase letters, digits, '-' and '_'; part of the Podman volume name.
+  string name = 1;
+  // Absolute mount path inside the container.
+  string target = 2;
+  bool read_only = 3;
+}
+
+// Runtime restrictions; each maps to one Quadlet key. Unset fields render nothing.
+message Hardening {
+  // Read-only root filesystem (`ReadOnly=`); /tmp, /run and friends stay writable tmpfs.
+  bool read_only = 1;
+  // `CONTAINER-DIR[:OPTIONS]` (`Tmpfs=`), e.g. "/tmp" or "/cache:size=64m,mode=1777".
+  repeated string tmpfs = 2;
+  // Capabilities to drop (`DropCapability=`), "all" for every one.
+  repeated string cap_drop = 3;
+  // Capabilities to add (`AddCapability=`), e.g. "NET_BIND_SERVICE".
+  repeated string cap_add = 4;
+  // `NoNewPrivileges=`.
+  bool no_new_privileges = 5;
+  // Size of /dev/shm (`ShmSize=`), e.g. "256m".
+  string shm_size = 6;
+  // Minimal init as PID 1 (`RunInit=`).
+  bool init = 7;
+  // Time between the stop signal and SIGKILL, e.g. "30s" (`StopTimeout=`); empty = 50s
+  // for stateful services, Podman's 10s otherwise.
+  string stop_grace_period = 8;
+  // `user[:group]` inside the container, names or numeric ids (`User=`, `Group=`).
+  string user = 9;
 }
 
 message UnitFile {

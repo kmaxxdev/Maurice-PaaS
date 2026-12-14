@@ -24,6 +24,10 @@ pub(crate) struct Observed<'a> {
     pub health: Option<&'a str>,
     /// The image is rebuilt under the same tag (`--force-rebuild`).
     pub image_rebuilt: bool,
+    /// Why the deploy has to run even when nothing changed: the service is a job (a
+    /// finished job is `active (exited)`, which is not "up to date" but "done"), or
+    /// the deploy runs job steps first. `None` for an ordinary service.
+    pub must_run: Option<&'a str>,
 }
 
 /// The runtime step of a deploy.
@@ -73,6 +77,8 @@ pub(crate) fn decide(o: &Observed<'_>) -> Decision {
     }
     let runtime = if o.image_rebuilt {
         run("image rebuilt under the same tag".into())
+    } else if let Some(why) = o.must_run {
+        run(format!("unit unchanged, but {why}"))
     } else if o.active_state != "active" {
         run(format!("unit unchanged, but it is {}", o.active_state))
     } else if o.health_checked && o.health != Some("healthy") {
@@ -133,6 +139,7 @@ mod tests {
             health_checked: true,
             health,
             image_rebuilt: false,
+            must_run: None,
         }
     }
 
@@ -207,5 +214,28 @@ mod tests {
             assert!(!d.write_units);
             assert!(matches!(d.runtime, Runtime::Restart(_)), "{h:?}: {d:?}");
         }
+    }
+
+    #[test]
+    fn a_job_or_job_steps_are_never_up_to_date() {
+        // A finished job is `active (exited)`: identical and "active", yet it runs again.
+        for why in ["it is a job: every deploy runs it", "job steps run first"] {
+            let d = decide(&Observed {
+                health_checked: false,
+                must_run: Some(why),
+                ..seen(true, "active", None)
+            });
+            assert!(!d.is_noop(), "{d:?}");
+            assert!(!d.write_units);
+            assert_eq!(
+                d.runtime,
+                Runtime::Restart(format!("unit unchanged, but {why}"))
+            );
+        }
+        let d = decide(&Observed {
+            must_run: Some("it is a job: every deploy runs it"),
+            ..seen(true, "inactive", None)
+        });
+        assert!(matches!(d.runtime, Runtime::Start(_)), "{d:?}");
     }
 }

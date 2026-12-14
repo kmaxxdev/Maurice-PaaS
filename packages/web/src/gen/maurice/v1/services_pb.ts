@@ -2,8 +2,8 @@
 // @generated from file maurice/v1/services.proto (package maurice.v1, syntax proto3)
 /* eslint-disable */
 
-import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
-import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
+import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
 import type { EmptySchema, Env, PlanSchema, ServiceKind } from "./common_pb";
@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file maurice/v1/services.proto.
  */
 export const file_maurice_v1_services: GenFile = /*@__PURE__*/
-  fileDesc("ChltYXVyaWNlL3YxL3NlcnZpY2VzLnByb3RvEgptYXVyaWNlLnYxIlUKBFBvcnQSFgoOY29udGFpbmVyX3BvcnQYASABKA0SEQoJcHVibGlzaGVkGAIgASgIEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNIlcKBkVudlZhchILCgNrZXkYASABKAkSEQoHbGl0ZXJhbBgCIAEoCUgAEg0KA3JlZhgDIAEoCUgAEhUKC3NlY3JldF9uYW1lGAQgASgJSABCBwoFdmFsdWUi+AQKB1NlcnZpY2USCgoCaWQYASABKAkSEgoKcHJvamVjdF9pZBgCIAEoCRIMCgRuYW1lGAMgASgJEiUKBGtpbmQYBCABKA4yFy5tYXVyaWNlLnYxLlNlcnZpY2VLaW5kEhMKCWltYWdlX3JlZhgFIAEoCUgAEhkKD2RvY2tlcmZpbGVfcGF0aBgGIAEoCUgAEh8KBXBvcnRzGAcgAygLMhAubWF1cmljZS52MS5Qb3J0Eh8KA2VudhgIIAMoCzISLm1hdXJpY2UudjEuRW52VmFyEgsKA2NwdRgJIAEoARIOCgZtZW1vcnkYCiABKAQSEAoIaXNvbGF0ZWQYCyABKAgSJAoLZW52aXJvbm1lbnQYDCABKA4yDy5tYXVyaWNlLnYxLkVudhIVCg1idWlsZF9jb250ZXh0GA0gASgJEjYKCmJ1aWxkX2FyZ3MYDiADKAsyIi5tYXVyaWNlLnYxLlNlcnZpY2UuQnVpbGRBcmdzRW50cnkSEgoKaGVhbHRoX2NtZBgPIAEoCRIXCg9oZWFsdGhfaW50ZXJ2YWwYECABKAkSFgoOaGVhbHRoX3RpbWVvdXQYESABKAkSFgoOaGVhbHRoX3JldHJpZXMYEiABKA0SGwoTaGVhbHRoX3N0YXJ0X3BlcmlvZBgTIAEoCRIPCgdjb21tYW5kGBQgAygJEg8KB3VsaW1pdHMYFSADKAkSFAoMYnVpbGRfaW5wdXRzGBYgAygJEhQKDGJ1aWxkX3RhcmdldBgXIAEoCRowCg5CdWlsZEFyZ3NFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBQggKBnNvdXJjZSJACghVbml0RmlsZRIMCgRwYXRoGAEgASgJEg8KB2NvbnRlbnQYAiABKAkSFQoNZGVwbG95bWVudF9pZBgDIAEoCSJkCgdMb2dMaW5lEigKBHRpbWUYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBHVuaXQYAiABKAkSDwoHbWVzc2FnZRgDIAEoCRIQCghwcmlvcml0eRgEIAEoDSKMAQoLU3RhdHNTYW1wbGUSKAoEdGltZRgBIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEQoJY3B1X2NvcmVzGAIgASgBEhQKDG1lbW9yeV9ieXRlcxgDIAEoBBIUCgxuZXRfcnhfYnl0ZXMYBCABKAQSFAoMbmV0X3R4X2J5dGVzGAUgASgEIq0BCg1TZXJ2aWNlU3RhdHVzEhIKCnNlcnZpY2VfaWQYASABKAkSFAoMYWN0aXZlX3N0YXRlGAIgASgJEhEKCXN1Yl9zdGF0ZRgDIAEoCRIpCgVzaW5jZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFQoNZGVwbG95bWVudF9pZBgFIAEoCRINCgVpbWFnZRgGIAEoCRIOCgZoZWFsdGgYByABKAkiJgoQR2V0U3RhdHVzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIlEKE0xpc3RTZXJ2aWNlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEiQKC2Vudmlyb25tZW50GAIgASgOMg8ubWF1cmljZS52MS5FbnYiPQoUTGlzdFNlcnZpY2VzUmVzcG9uc2USJQoIc2VydmljZXMYASADKAsyEy5tYXVyaWNlLnYxLlNlcnZpY2UiHwoRR2V0U2VydmljZVJlcXVlc3QSCgoCaWQYASABKAkiJAoOR2V0VW5pdFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSI/CgtMb2dzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg4KBmZvbGxvdxgCIAEoCBIMCgR0YWlsGAMgASgNIiIKDFN0YXRzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIk8KEVBsYW5EZXBsb3lSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIVCg1mb3JjZV9yZWJ1aWxkGAMgASgIIloKFFBsYW5FbnZDaGFuZ2VSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSHwoDc2V0GAIgAygLMhIubWF1cmljZS52MS5FbnZWYXISDQoFdW5zZXQYAyADKAkiaAoWUGxhblB1Ymxpc2hQb3J0UmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEhYKDmNvbnRhaW5lcl9wb3J0GAIgASgNEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNIj0KGFBsYW5EZWxldGVTZXJ2aWNlUmVxdWVzdBIKCgJpZBgBIAEoCRIVCg1wdXJnZV92b2x1bWVzGAIgASgIIo0BChhQbGFuVXBzZXJ0U2VydmljZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg8KB3Byb2plY3QYAiABKAkSJAoHc2VydmljZRgDIAEoCzITLm1hdXJpY2UudjEuU2VydmljZRIkCgtlbnZpcm9ubWVudBgEIAEoDjIPLm1hdXJpY2UudjEuRW52IiQKDlJlc3RhcnRSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkiIQoLU3RvcFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSJXCgtFeGVjUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg8KB2NvbW1hbmQYAiADKAkSDQoFc3RkaW4YAyABKAwSFAoMdGltZW91dF9zZWNzGAQgASgNImcKDEV4ZWNSZXNwb25zZRIRCglleGl0X2NvZGUYASABKAUSDgoGc3Rkb3V0GAIgASgMEg4KBnN0ZGVychgDIAEoDBIRCgl0aW1lZF9vdXQYBCABKAgSEQoJdHJ1bmNhdGVkGAUgASgIMosHCghTZXJ2aWNlcxJJCgRMaXN0Eh8ubWF1cmljZS52MS5MaXN0U2VydmljZXNSZXF1ZXN0GiAubWF1cmljZS52MS5MaXN0U2VydmljZXNSZXNwb25zZRI5CgNHZXQSHS5tYXVyaWNlLnYxLkdldFNlcnZpY2VSZXF1ZXN0GhMubWF1cmljZS52MS5TZXJ2aWNlEjsKB0dldFVuaXQSGi5tYXVyaWNlLnYxLkdldFVuaXRSZXF1ZXN0GhQubWF1cmljZS52MS5Vbml0RmlsZRJECglHZXRTdGF0dXMSHC5tYXVyaWNlLnYxLkdldFN0YXR1c1JlcXVlc3QaGS5tYXVyaWNlLnYxLlNlcnZpY2VTdGF0dXMSNgoETG9ncxIXLm1hdXJpY2UudjEuTG9nc1JlcXVlc3QaEy5tYXVyaWNlLnYxLkxvZ0xpbmUwARI8CgVTdGF0cxIYLm1hdXJpY2UudjEuU3RhdHNSZXF1ZXN0GhcubWF1cmljZS52MS5TdGF0c1NhbXBsZTABEkQKClBsYW5VcHNlcnQSJC5tYXVyaWNlLnYxLlBsYW5VcHNlcnRTZXJ2aWNlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhI9CgpQbGFuRGVwbG95Eh0ubWF1cmljZS52MS5QbGFuRGVwbG95UmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJDCg1QbGFuRW52Q2hhbmdlEiAubWF1cmljZS52MS5QbGFuRW52Q2hhbmdlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJHCg9QbGFuUHVibGlzaFBvcnQSIi5tYXVyaWNlLnYxLlBsYW5QdWJsaXNoUG9ydFJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SRAoKUGxhbkRlbGV0ZRIkLm1hdXJpY2UudjEuUGxhbkRlbGV0ZVNlcnZpY2VSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEjgKB1Jlc3RhcnQSGi5tYXVyaWNlLnYxLlJlc3RhcnRSZXF1ZXN0GhEubWF1cmljZS52MS5FbXB0eRIyCgRTdG9wEhcubWF1cmljZS52MS5TdG9wUmVxdWVzdBoRLm1hdXJpY2UudjEuRW1wdHkSOQoERXhlYxIXLm1hdXJpY2UudjEuRXhlY1JlcXVlc3QaGC5tYXVyaWNlLnYxLkV4ZWNSZXNwb25zZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_maurice_v1_common]);
+  fileDesc("ChltYXVyaWNlL3YxL3NlcnZpY2VzLnByb3RvEgptYXVyaWNlLnYxIlUKBFBvcnQSFgoOY29udGFpbmVyX3BvcnQYASABKA0SEQoJcHVibGlzaGVkGAIgASgIEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNImsKBkVudlZhchILCgNrZXkYASABKAkSEQoHbGl0ZXJhbBgCIAEoCUgAEg0KA3JlZhgDIAEoCUgAEhUKC3NlY3JldF9uYW1lGAQgASgJSAASEgoIdGVtcGxhdGUYBSABKAlIAEIHCgV2YWx1ZSLzBQoHU2VydmljZRIKCgJpZBgBIAEoCRISCgpwcm9qZWN0X2lkGAIgASgJEgwKBG5hbWUYAyABKAkSJQoEa2luZBgEIAEoDjIXLm1hdXJpY2UudjEuU2VydmljZUtpbmQSEwoJaW1hZ2VfcmVmGAUgASgJSAASGQoPZG9ja2VyZmlsZV9wYXRoGAYgASgJSAASHwoFcG9ydHMYByADKAsyEC5tYXVyaWNlLnYxLlBvcnQSHwoDZW52GAggAygLMhIubWF1cmljZS52MS5FbnZWYXISCwoDY3B1GAkgASgBEg4KBm1lbW9yeRgKIAEoBBIQCghpc29sYXRlZBgLIAEoCBIkCgtlbnZpcm9ubWVudBgMIAEoDjIPLm1hdXJpY2UudjEuRW52EhUKDWJ1aWxkX2NvbnRleHQYDSABKAkSNgoKYnVpbGRfYXJncxgOIAMoCzIiLm1hdXJpY2UudjEuU2VydmljZS5CdWlsZEFyZ3NFbnRyeRISCgpoZWFsdGhfY21kGA8gASgJEhcKD2hlYWx0aF9pbnRlcnZhbBgQIAEoCRIWCg5oZWFsdGhfdGltZW91dBgRIAEoCRIWCg5oZWFsdGhfcmV0cmllcxgSIAEoDRIbChNoZWFsdGhfc3RhcnRfcGVyaW9kGBMgASgJEg8KB2NvbW1hbmQYFCADKAkSDwoHdWxpbWl0cxgVIAMoCRIUCgxidWlsZF9pbnB1dHMYFiADKAkSFAoMYnVpbGRfdGFyZ2V0GBcgASgJEioKCmRlcGVuZHNfb24YGCADKAsyFi5tYXVyaWNlLnYxLkRlcGVuZGVuY3kSIwoHdm9sdW1lcxgZIAMoCzISLm1hdXJpY2UudjEuVm9sdW1lEigKCWhhcmRlbmluZxgaIAEoCzIVLm1hdXJpY2UudjEuSGFyZGVuaW5nGjAKDkJ1aWxkQXJnc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCAoGc291cmNlIlEKCkRlcGVuZGVuY3kSDwoHc2VydmljZRgBIAEoCRIyCgljb25kaXRpb24YAiABKA4yHy5tYXVyaWNlLnYxLkRlcGVuZGVuY3lDb25kaXRpb24iOQoGVm9sdW1lEgwKBG5hbWUYASABKAkSDgoGdGFyZ2V0GAIgASgJEhEKCXJlYWRfb25seRgDIAEoCCK0AQoJSGFyZGVuaW5nEhEKCXJlYWRfb25seRgBIAEoCBINCgV0bXBmcxgCIAMoCRIQCghjYXBfZHJvcBgDIAMoCRIPCgdjYXBfYWRkGAQgAygJEhkKEW5vX25ld19wcml2aWxlZ2VzGAUgASgIEhAKCHNobV9zaXplGAYgASgJEgwKBGluaXQYByABKAgSGQoRc3RvcF9ncmFjZV9wZXJpb2QYCCABKAkSDAoEdXNlchgJIAEoCSJACghVbml0RmlsZRIMCgRwYXRoGAEgASgJEg8KB2NvbnRlbnQYAiABKAkSFQoNZGVwbG95bWVudF9pZBgDIAEoCSJkCgdMb2dMaW5lEigKBHRpbWUYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEgwKBHVuaXQYAiABKAkSDwoHbWVzc2FnZRgDIAEoCRIQCghwcmlvcml0eRgEIAEoDSKMAQoLU3RhdHNTYW1wbGUSKAoEdGltZRgBIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEQoJY3B1X2NvcmVzGAIgASgBEhQKDG1lbW9yeV9ieXRlcxgDIAEoBBIUCgxuZXRfcnhfYnl0ZXMYBCABKAQSFAoMbmV0X3R4X2J5dGVzGAUgASgEIq0BCg1TZXJ2aWNlU3RhdHVzEhIKCnNlcnZpY2VfaWQYASABKAkSFAoMYWN0aXZlX3N0YXRlGAIgASgJEhEKCXN1Yl9zdGF0ZRgDIAEoCRIpCgVzaW5jZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASFQoNZGVwbG95bWVudF9pZBgFIAEoCRINCgVpbWFnZRgGIAEoCRIOCgZoZWFsdGgYByABKAkiJgoQR2V0U3RhdHVzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIlEKE0xpc3RTZXJ2aWNlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEiQKC2Vudmlyb25tZW50GAIgASgOMg8ubWF1cmljZS52MS5FbnYiPQoUTGlzdFNlcnZpY2VzUmVzcG9uc2USJQoIc2VydmljZXMYASADKAsyEy5tYXVyaWNlLnYxLlNlcnZpY2UiHwoRR2V0U2VydmljZVJlcXVlc3QSCgoCaWQYASABKAkiJAoOR2V0VW5pdFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSI/CgtMb2dzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg4KBmZvbGxvdxgCIAEoCBIMCgR0YWlsGAMgASgNIiIKDFN0YXRzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIk8KEVBsYW5EZXBsb3lSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIVCg1mb3JjZV9yZWJ1aWxkGAMgASgIIloKFFBsYW5FbnZDaGFuZ2VSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSHwoDc2V0GAIgAygLMhIubWF1cmljZS52MS5FbnZWYXISDQoFdW5zZXQYAyADKAkiaAoWUGxhblB1Ymxpc2hQb3J0UmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEhYKDmNvbnRhaW5lcl9wb3J0GAIgASgNEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNIj0KGFBsYW5EZWxldGVTZXJ2aWNlUmVxdWVzdBIKCgJpZBgBIAEoCRIVCg1wdXJnZV92b2x1bWVzGAIgASgIIo0BChhQbGFuVXBzZXJ0U2VydmljZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEg8KB3Byb2plY3QYAiABKAkSJAoHc2VydmljZRgDIAEoCzITLm1hdXJpY2UudjEuU2VydmljZRIkCgtlbnZpcm9ubWVudBgEIAEoDjIPLm1hdXJpY2UudjEuRW52IiQKDlJlc3RhcnRSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkiIQoLU3RvcFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSJXCgtFeGVjUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg8KB2NvbW1hbmQYAiADKAkSDQoFc3RkaW4YAyABKAwSFAoMdGltZW91dF9zZWNzGAQgASgNImcKDEV4ZWNSZXNwb25zZRIRCglleGl0X2NvZGUYASABKAUSDgoGc3Rkb3V0GAIgASgMEg4KBnN0ZGVychgDIAEoDBIRCgl0aW1lZF9vdXQYBCABKAgSEQoJdHJ1bmNhdGVkGAUgASgIKqMBChNEZXBlbmRlbmN5Q29uZGl0aW9uEiQKIERFUEVOREVOQ1lfQ09ORElUSU9OX1VOU1BFQ0lGSUVEEAASIAocREVQRU5ERU5DWV9DT05ESVRJT05fU1RBUlRFRBABEiAKHERFUEVOREVOQ1lfQ09ORElUSU9OX0hFQUxUSFkQAhIiCh5ERVBFTkRFTkNZX0NPTkRJVElPTl9DT01QTEVURUQQAzKLBwoIU2VydmljZXMSSQoETGlzdBIfLm1hdXJpY2UudjEuTGlzdFNlcnZpY2VzUmVxdWVzdBogLm1hdXJpY2UudjEuTGlzdFNlcnZpY2VzUmVzcG9uc2USOQoDR2V0Eh0ubWF1cmljZS52MS5HZXRTZXJ2aWNlUmVxdWVzdBoTLm1hdXJpY2UudjEuU2VydmljZRI7CgdHZXRVbml0EhoubWF1cmljZS52MS5HZXRVbml0UmVxdWVzdBoULm1hdXJpY2UudjEuVW5pdEZpbGUSRAoJR2V0U3RhdHVzEhwubWF1cmljZS52MS5HZXRTdGF0dXNSZXF1ZXN0GhkubWF1cmljZS52MS5TZXJ2aWNlU3RhdHVzEjYKBExvZ3MSFy5tYXVyaWNlLnYxLkxvZ3NSZXF1ZXN0GhMubWF1cmljZS52MS5Mb2dMaW5lMAESPAoFU3RhdHMSGC5tYXVyaWNlLnYxLlN0YXRzUmVxdWVzdBoXLm1hdXJpY2UudjEuU3RhdHNTYW1wbGUwARJECgpQbGFuVXBzZXJ0EiQubWF1cmljZS52MS5QbGFuVXBzZXJ0U2VydmljZVJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SPQoKUGxhbkRlcGxveRIdLm1hdXJpY2UudjEuUGxhbkRlcGxveVJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SQwoNUGxhbkVudkNoYW5nZRIgLm1hdXJpY2UudjEuUGxhbkVudkNoYW5nZVJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SRwoPUGxhblB1Ymxpc2hQb3J0EiIubWF1cmljZS52MS5QbGFuUHVibGlzaFBvcnRSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEkQKClBsYW5EZWxldGUSJC5tYXVyaWNlLnYxLlBsYW5EZWxldGVTZXJ2aWNlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhI4CgdSZXN0YXJ0EhoubWF1cmljZS52MS5SZXN0YXJ0UmVxdWVzdBoRLm1hdXJpY2UudjEuRW1wdHkSMgoEU3RvcBIXLm1hdXJpY2UudjEuU3RvcFJlcXVlc3QaES5tYXVyaWNlLnYxLkVtcHR5EjkKBEV4ZWMSFy5tYXVyaWNlLnYxLkV4ZWNSZXF1ZXN0GhgubWF1cmljZS52MS5FeGVjUmVzcG9uc2ViBnByb3RvMw", [file_google_protobuf_timestamp, file_maurice_v1_common]);
 
 /**
  * @generated from message maurice.v1.Port
@@ -89,6 +89,18 @@ export type EnvVar = Message<"maurice.v1.EnvVar"> & {
      */
     value: string;
     case: "secretName";
+  } | {
+    /**
+     * Text mixed with ${NAME} (variable, secret or built-in; ${NAME:-default},
+     * ${NAME:?message}, $$ for a literal $) and {{service.field}} references, e.g.
+     * "https://${API_HOST}/v1". A value that touches a secret or a credential is
+     * delivered as a podman secret `tpl-<env>-<service>-<key>`, never written into the
+     * unit. Build args take the same syntax but refuse secrets.
+     *
+     * @generated from field: string template = 5;
+     */
+    value: string;
+    case: "template";
   } | { case: undefined; value?: undefined };
 };
 
@@ -258,6 +270,31 @@ export type Service = Message<"maurice.v1.Service"> & {
    * @generated from field: string build_target = 23;
    */
   buildTarget: string;
+
+  /**
+   * Services of the same environment this one starts after (compose `depends_on`).
+   * Rendered as `Wants=` + `After=` (a job only `After=`), so a redeploy of a dependency
+   * never restarts its dependents. A deploy checks each condition first and runs jobs
+   * whose definition changed since their last successful run.
+   *
+   * @generated from field: repeated maurice.v1.Dependency depends_on = 24;
+   */
+  dependsOn: Dependency[];
+
+  /**
+   * Named volumes, each a Podman volume `<env>-<service>-<name>`. Host paths are not
+   * accepted. Empty on an existing service keeps its volumes; a stateful service with
+   * none gets `data` at the image's data directory, as it always did. A volume left
+   * out of the definition is no longer mounted, but it and its data stay.
+   *
+   * @generated from field: repeated maurice.v1.Volume volumes = 25;
+   */
+  volumes: Volume[];
+
+  /**
+   * @generated from field: maurice.v1.Hardening hardening = 26;
+   */
+  hardening?: Hardening | undefined;
 };
 
 /**
@@ -266,6 +303,141 @@ export type Service = Message<"maurice.v1.Service"> & {
  */
 export const ServiceSchema: GenMessage<Service> = /*@__PURE__*/
   messageDesc(file_maurice_v1_services, 2);
+
+/**
+ * @generated from message maurice.v1.Dependency
+ */
+export type Dependency = Message<"maurice.v1.Dependency"> & {
+  /**
+   * Name of a service in the same environment.
+   *
+   * @generated from field: string service = 1;
+   */
+  service: string;
+
+  /**
+   * Unspecified = started, like compose's short form.
+   *
+   * @generated from field: maurice.v1.DependencyCondition condition = 2;
+   */
+  condition: DependencyCondition;
+};
+
+/**
+ * Describes the message maurice.v1.Dependency.
+ * Use `create(DependencySchema)` to create a new message.
+ */
+export const DependencySchema: GenMessage<Dependency> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_services, 3);
+
+/**
+ * @generated from message maurice.v1.Volume
+ */
+export type Volume = Message<"maurice.v1.Volume"> & {
+  /**
+   * Lowercase letters, digits, '-' and '_'; part of the Podman volume name.
+   *
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * Absolute mount path inside the container.
+   *
+   * @generated from field: string target = 2;
+   */
+  target: string;
+
+  /**
+   * @generated from field: bool read_only = 3;
+   */
+  readOnly: boolean;
+};
+
+/**
+ * Describes the message maurice.v1.Volume.
+ * Use `create(VolumeSchema)` to create a new message.
+ */
+export const VolumeSchema: GenMessage<Volume> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_services, 4);
+
+/**
+ * Runtime restrictions; each maps to one Quadlet key. Unset fields render nothing.
+ *
+ * @generated from message maurice.v1.Hardening
+ */
+export type Hardening = Message<"maurice.v1.Hardening"> & {
+  /**
+   * Read-only root filesystem (`ReadOnly=`); /tmp, /run and friends stay writable tmpfs.
+   *
+   * @generated from field: bool read_only = 1;
+   */
+  readOnly: boolean;
+
+  /**
+   * `CONTAINER-DIR[:OPTIONS]` (`Tmpfs=`), e.g. "/tmp" or "/cache:size=64m,mode=1777".
+   *
+   * @generated from field: repeated string tmpfs = 2;
+   */
+  tmpfs: string[];
+
+  /**
+   * Capabilities to drop (`DropCapability=`), "all" for every one.
+   *
+   * @generated from field: repeated string cap_drop = 3;
+   */
+  capDrop: string[];
+
+  /**
+   * Capabilities to add (`AddCapability=`), e.g. "NET_BIND_SERVICE".
+   *
+   * @generated from field: repeated string cap_add = 4;
+   */
+  capAdd: string[];
+
+  /**
+   * `NoNewPrivileges=`.
+   *
+   * @generated from field: bool no_new_privileges = 5;
+   */
+  noNewPrivileges: boolean;
+
+  /**
+   * Size of /dev/shm (`ShmSize=`), e.g. "256m".
+   *
+   * @generated from field: string shm_size = 6;
+   */
+  shmSize: string;
+
+  /**
+   * Minimal init as PID 1 (`RunInit=`).
+   *
+   * @generated from field: bool init = 7;
+   */
+  init: boolean;
+
+  /**
+   * Time between the stop signal and SIGKILL, e.g. "30s" (`StopTimeout=`); empty = 50s
+   * for stateful services, Podman's 10s otherwise.
+   *
+   * @generated from field: string stop_grace_period = 8;
+   */
+  stopGracePeriod: string;
+
+  /**
+   * `user[:group]` inside the container, names or numeric ids (`User=`, `Group=`).
+   *
+   * @generated from field: string user = 9;
+   */
+  user: string;
+};
+
+/**
+ * Describes the message maurice.v1.Hardening.
+ * Use `create(HardeningSchema)` to create a new message.
+ */
+export const HardeningSchema: GenMessage<Hardening> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_services, 5);
 
 /**
  * @generated from message maurice.v1.UnitFile
@@ -296,7 +468,7 @@ export type UnitFile = Message<"maurice.v1.UnitFile"> & {
  * Use `create(UnitFileSchema)` to create a new message.
  */
 export const UnitFileSchema: GenMessage<UnitFile> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 3);
+  messageDesc(file_maurice_v1_services, 6);
 
 /**
  * @generated from message maurice.v1.LogLine
@@ -330,7 +502,7 @@ export type LogLine = Message<"maurice.v1.LogLine"> & {
  * Use `create(LogLineSchema)` to create a new message.
  */
 export const LogLineSchema: GenMessage<LogLine> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 4);
+  messageDesc(file_maurice_v1_services, 7);
 
 /**
  * @generated from message maurice.v1.StatsSample
@@ -367,7 +539,7 @@ export type StatsSample = Message<"maurice.v1.StatsSample"> & {
  * Use `create(StatsSampleSchema)` to create a new message.
  */
 export const StatsSampleSchema: GenMessage<StatsSample> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 5);
+  messageDesc(file_maurice_v1_services, 8);
 
 /**
  * Runtime state of a service's unit, read from systemd.
@@ -425,7 +597,7 @@ export type ServiceStatus = Message<"maurice.v1.ServiceStatus"> & {
  * Use `create(ServiceStatusSchema)` to create a new message.
  */
 export const ServiceStatusSchema: GenMessage<ServiceStatus> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 6);
+  messageDesc(file_maurice_v1_services, 9);
 
 /**
  * @generated from message maurice.v1.GetStatusRequest
@@ -442,7 +614,7 @@ export type GetStatusRequest = Message<"maurice.v1.GetStatusRequest"> & {
  * Use `create(GetStatusRequestSchema)` to create a new message.
  */
 export const GetStatusRequestSchema: GenMessage<GetStatusRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 7);
+  messageDesc(file_maurice_v1_services, 10);
 
 /**
  * @generated from message maurice.v1.ListServicesRequest
@@ -466,7 +638,7 @@ export type ListServicesRequest = Message<"maurice.v1.ListServicesRequest"> & {
  * Use `create(ListServicesRequestSchema)` to create a new message.
  */
 export const ListServicesRequestSchema: GenMessage<ListServicesRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 8);
+  messageDesc(file_maurice_v1_services, 11);
 
 /**
  * @generated from message maurice.v1.ListServicesResponse
@@ -483,7 +655,7 @@ export type ListServicesResponse = Message<"maurice.v1.ListServicesResponse"> & 
  * Use `create(ListServicesResponseSchema)` to create a new message.
  */
 export const ListServicesResponseSchema: GenMessage<ListServicesResponse> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 9);
+  messageDesc(file_maurice_v1_services, 12);
 
 /**
  * @generated from message maurice.v1.GetServiceRequest
@@ -500,7 +672,7 @@ export type GetServiceRequest = Message<"maurice.v1.GetServiceRequest"> & {
  * Use `create(GetServiceRequestSchema)` to create a new message.
  */
 export const GetServiceRequestSchema: GenMessage<GetServiceRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 10);
+  messageDesc(file_maurice_v1_services, 13);
 
 /**
  * @generated from message maurice.v1.GetUnitRequest
@@ -517,7 +689,7 @@ export type GetUnitRequest = Message<"maurice.v1.GetUnitRequest"> & {
  * Use `create(GetUnitRequestSchema)` to create a new message.
  */
 export const GetUnitRequestSchema: GenMessage<GetUnitRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 11);
+  messageDesc(file_maurice_v1_services, 14);
 
 /**
  * @generated from message maurice.v1.LogsRequest
@@ -544,7 +716,7 @@ export type LogsRequest = Message<"maurice.v1.LogsRequest"> & {
  * Use `create(LogsRequestSchema)` to create a new message.
  */
 export const LogsRequestSchema: GenMessage<LogsRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 12);
+  messageDesc(file_maurice_v1_services, 15);
 
 /**
  * @generated from message maurice.v1.StatsRequest
@@ -561,7 +733,7 @@ export type StatsRequest = Message<"maurice.v1.StatsRequest"> & {
  * Use `create(StatsRequestSchema)` to create a new message.
  */
 export const StatsRequestSchema: GenMessage<StatsRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 13);
+  messageDesc(file_maurice_v1_services, 16);
 
 /**
  * @generated from message maurice.v1.PlanDeployRequest
@@ -595,7 +767,7 @@ export type PlanDeployRequest = Message<"maurice.v1.PlanDeployRequest"> & {
  * Use `create(PlanDeployRequestSchema)` to create a new message.
  */
 export const PlanDeployRequestSchema: GenMessage<PlanDeployRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 14);
+  messageDesc(file_maurice_v1_services, 17);
 
 /**
  * @generated from message maurice.v1.PlanEnvChangeRequest
@@ -622,7 +794,7 @@ export type PlanEnvChangeRequest = Message<"maurice.v1.PlanEnvChangeRequest"> & 
  * Use `create(PlanEnvChangeRequestSchema)` to create a new message.
  */
 export const PlanEnvChangeRequestSchema: GenMessage<PlanEnvChangeRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 15);
+  messageDesc(file_maurice_v1_services, 18);
 
 /**
  * @generated from message maurice.v1.PlanPublishPortRequest
@@ -654,7 +826,7 @@ export type PlanPublishPortRequest = Message<"maurice.v1.PlanPublishPortRequest"
  * Use `create(PlanPublishPortRequestSchema)` to create a new message.
  */
 export const PlanPublishPortRequestSchema: GenMessage<PlanPublishPortRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 16);
+  messageDesc(file_maurice_v1_services, 19);
 
 /**
  * @generated from message maurice.v1.PlanDeleteServiceRequest
@@ -676,7 +848,7 @@ export type PlanDeleteServiceRequest = Message<"maurice.v1.PlanDeleteServiceRequ
  * Use `create(PlanDeleteServiceRequestSchema)` to create a new message.
  */
 export const PlanDeleteServiceRequestSchema: GenMessage<PlanDeleteServiceRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 17);
+  messageDesc(file_maurice_v1_services, 20);
 
 /**
  * @generated from message maurice.v1.PlanUpsertServiceRequest
@@ -716,7 +888,7 @@ export type PlanUpsertServiceRequest = Message<"maurice.v1.PlanUpsertServiceRequ
  * Use `create(PlanUpsertServiceRequestSchema)` to create a new message.
  */
 export const PlanUpsertServiceRequestSchema: GenMessage<PlanUpsertServiceRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 18);
+  messageDesc(file_maurice_v1_services, 21);
 
 /**
  * @generated from message maurice.v1.RestartRequest
@@ -733,7 +905,7 @@ export type RestartRequest = Message<"maurice.v1.RestartRequest"> & {
  * Use `create(RestartRequestSchema)` to create a new message.
  */
 export const RestartRequestSchema: GenMessage<RestartRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 19);
+  messageDesc(file_maurice_v1_services, 22);
 
 /**
  * @generated from message maurice.v1.StopRequest
@@ -750,7 +922,7 @@ export type StopRequest = Message<"maurice.v1.StopRequest"> & {
  * Use `create(StopRequestSchema)` to create a new message.
  */
 export const StopRequestSchema: GenMessage<StopRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 20);
+  messageDesc(file_maurice_v1_services, 23);
 
 /**
  * One-off command in the service's running container, run by the workspace user
@@ -793,7 +965,7 @@ export type ExecRequest = Message<"maurice.v1.ExecRequest"> & {
  * Use `create(ExecRequestSchema)` to create a new message.
  */
 export const ExecRequestSchema: GenMessage<ExecRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 21);
+  messageDesc(file_maurice_v1_services, 24);
 
 /**
  * @generated from message maurice.v1.ExecResponse
@@ -834,7 +1006,44 @@ export type ExecResponse = Message<"maurice.v1.ExecResponse"> & {
  * Use `create(ExecResponseSchema)` to create a new message.
  */
 export const ExecResponseSchema: GenMessage<ExecResponse> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_services, 22);
+  messageDesc(file_maurice_v1_services, 25);
+
+/**
+ * @generated from enum maurice.v1.DependencyCondition
+ */
+export enum DependencyCondition {
+  /**
+   * @generated from enum value: DEPENDENCY_CONDITION_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The dependency's unit is active.
+   *
+   * @generated from enum value: DEPENDENCY_CONDITION_STARTED = 1;
+   */
+  STARTED = 1,
+
+  /**
+   * The dependency passes its health check (it must have one).
+   *
+   * @generated from enum value: DEPENDENCY_CONDITION_HEALTHY = 2;
+   */
+  HEALTHY = 2,
+
+  /**
+   * The dependency is a job whose current definition ran and exited 0.
+   *
+   * @generated from enum value: DEPENDENCY_CONDITION_COMPLETED = 3;
+   */
+  COMPLETED = 3,
+}
+
+/**
+ * Describes the enum maurice.v1.DependencyCondition.
+ */
+export const DependencyConditionSchema: GenEnum<DependencyCondition> = /*@__PURE__*/
+  enumDesc(file_maurice_v1_services, 0);
 
 /**
  * @generated from service maurice.v1.Services

@@ -1,0 +1,8 @@
+{
+  "name": "migrate",
+  "kind": "SERVICE_KIND_JOB",
+  "imageRef": "docker.io/library/postgres:17-alpine",
+  "command": ["sh", "-c", "psql \"$DATABASE_URL\" -f /migrations/up.sql"],
+  "env": [{ "key": "DATABASE_URL", "ref": "{{postgres.url}}" }],
+  "dependsOn": [{ "service": "postgres", "condition": "DEPENDENCY_CONDITION_HEALTHY" }]
+}

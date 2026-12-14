@@ -166,6 +166,56 @@ pub struct RuntimeFlags {
         allow_hyphen_values = true
     )]
     ulimits: Vec<String>,
+    /// Start after another service of the environment, NAME[:started|healthy|completed]
+    /// (default started); repeat the flag. Replaces the file's list.
+    #[arg(long = "depends-on", value_name = "NAME[:CONDITION]")]
+    depends_on: Vec<String>,
+    /// Mount a named volume, NAME:/PATH[:ro]; repeat the flag. Replaces the file's list.
+    /// Host paths are not accepted.
+    #[arg(long = "volume", value_name = "NAME:/PATH[:ro]")]
+    volumes: Vec<String>,
+}
+
+/// `NAME[:CONDITION]` of `--depends-on`.
+fn parse_dependency(v: &str) -> anyhow::Result<Dependency> {
+    let (name, cond) = v.split_once(':').unwrap_or((v, "started"));
+    let condition = match cond {
+        "started" => DependencyCondition::DEPENDENCY_CONDITION_STARTED,
+        "healthy" => DependencyCondition::DEPENDENCY_CONDITION_HEALTHY,
+        "completed" => DependencyCondition::DEPENDENCY_CONDITION_COMPLETED,
+        other => anyhow::bail!(
+            "--depends-on {v}: condition '{other}' must be started, healthy or completed"
+        ),
+    };
+    anyhow::ensure!(!name.is_empty(), "--depends-on needs a service name");
+    Ok(Dependency {
+        service: name.into(),
+        condition: condition.into(),
+        ..Default::default()
+    })
+}
+
+/// `NAME:/PATH[:ro]` of `--volume`.
+fn parse_volume(v: &str) -> anyhow::Result<Volume> {
+    let bad = || anyhow::anyhow!("--volume {v}: expected NAME:/PATH or NAME:/PATH:ro");
+    let (name, rest) = v.split_once(':').ok_or_else(bad)?;
+    anyhow::ensure!(
+        !name.is_empty() && !name.starts_with('/') && !name.starts_with('.'),
+        "--volume {v}: only named volumes can be mounted, not host paths"
+    );
+    let (target, read_only) = match rest.rsplit_once(':') {
+        Some((t, "ro")) => (t, true),
+        Some((t, "rw")) => (t, false),
+        Some(_) => return Err(bad()),
+        None => (rest, false),
+    };
+    anyhow::ensure!(target.starts_with('/'), bad());
+    Ok(Volume {
+        name: name.into(),
+        target: target.into(),
+        read_only,
+        ..Default::default()
+    })
 }
 
 /// Overrides for the build fields of a JSON definition; unset flags keep the file's values.
@@ -214,6 +264,20 @@ impl RuntimeFlags {
         }
         if !self.ulimits.is_empty() {
             svc.ulimits = self.ulimits;
+        }
+        if !self.depends_on.is_empty() {
+            svc.depends_on = self
+                .depends_on
+                .iter()
+                .map(|d| parse_dependency(d))
+                .collect::<anyhow::Result<_>>()?;
+        }
+        if !self.volumes.is_empty() {
+            svc.volumes = self
+                .volumes
+                .iter()
+                .map(|v| parse_volume(v))
+                .collect::<anyhow::Result<_>>()?;
         }
         Ok(())
     }
@@ -320,6 +384,31 @@ pub enum SecretCommand {
         workspace: String,
         name: String,
         /// The environment's secret; without it the shared one.
+        #[arg(long)]
+        env: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum VarCommand {
+    /// List the variables of a workspace, workspace-wide and per environment.
+    List { workspace: String },
+    /// Set a variable. Prints one plan per environment for the services that use it
+    /// (apply them to rewrite units and restart) and the built services to redeploy.
+    Set {
+        workspace: String,
+        name: String,
+        /// May hold {{service.field}} references and other ${NAME}s.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        /// Scope the variable to one environment; without it the whole workspace sees it.
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Delete a variable; refused while a template needs it.
+    Delete {
+        workspace: String,
+        name: String,
         #[arg(long)]
         env: Option<String>,
     },
@@ -1281,6 +1370,88 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
     Ok(())
 }
 
+fn print_variable_change(what: &str, c: &VariableChange) {
+    println!("{what}");
+    if c.plans.is_empty() && c.rebuild.is_empty() {
+        println!("  no service uses it; nothing to apply");
+    }
+    for p in &c.plans {
+        print_plan(p);
+    }
+    for r in &c.rebuild {
+        println!("  rebuild  {r}: its build args use the variable; deploy it to rebuild");
+    }
+}
+
+pub async fn var(cmd: VarCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
+    let client = VariablesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
+    let scope = |env: Option<String>| -> anyhow::Result<Env> {
+        Ok(match env {
+            Some(e) => parse_env(&e)?,
+            None => Env::ENV_UNSPECIFIED,
+        })
+    };
+    match cmd {
+        VarCommand::List { workspace } => {
+            let resp = client
+                .list(ListVariablesRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            if resp.variables.is_empty() {
+                println!("no variables");
+            }
+            for v in &resp.variables {
+                let scope = match v.environment.as_known() {
+                    Some(Env::ENV_UNSPECIFIED) | None => "shared",
+                    _ => env_label(v.environment.as_known()),
+                };
+                println!("{:<8} {:<28} {}", scope, v.name, v.value);
+            }
+        }
+        VarCommand::Set {
+            workspace,
+            name,
+            value,
+            env,
+        } => {
+            let label = env.clone().unwrap_or_else(|| "shared".into());
+            let c = client
+                .set(SetVariableRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    environment: scope(env)?.into(),
+                    name: name.clone(),
+                    value,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            print_variable_change(&format!("variable {name} ({label}) stored"), &c);
+        }
+        VarCommand::Delete {
+            workspace,
+            name,
+            env,
+        } => {
+            let label = env.clone().unwrap_or_else(|| "shared".into());
+            let c = client
+                .delete(DeleteVariableRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    environment: scope(env)?.into(),
+                    name: name.clone(),
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            print_variable_change(&format!("variable {name} ({label}) deleted"), &c);
+        }
+    }
+    Ok(())
+}
+
 pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = ProjectsClient::new(Client::plaintext(), config(server, tier)?);
     let names = Resolver::new(server, tier)?;
@@ -1351,6 +1522,46 @@ pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependency_and_volume_flags() {
+        let d = parse_dependency("db:healthy").unwrap();
+        assert_eq!(d.service, "db");
+        assert_eq!(
+            d.condition.as_known(),
+            Some(DependencyCondition::DEPENDENCY_CONDITION_HEALTHY)
+        );
+        assert_eq!(
+            parse_dependency("cache").unwrap().condition.as_known(),
+            Some(DependencyCondition::DEPENDENCY_CONDITION_STARTED)
+        );
+        assert!(parse_dependency("db:ready").is_err());
+        let v = parse_volume("wal:/var/lib/postgresql/wal:ro").unwrap();
+        assert_eq!(
+            (v.name.as_str(), v.target.as_str(), v.read_only),
+            ("wal", "/var/lib/postgresql/wal", true)
+        );
+        assert!(!parse_volume("data:/data").unwrap().read_only);
+        for bad in ["/srv/data:/data", "./x:/x", "data", "data:rel", "data:/x:z"] {
+            assert!(parse_volume(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn example_definitions_parse() {
+        let job: Service =
+            serde_json::from_str(include_str!("../../../examples/migrate-job.json")).unwrap();
+        assert_eq!(job.kind.as_known(), Some(ServiceKind::SERVICE_KIND_JOB));
+        assert_eq!(job.depends_on[0].service, "postgres");
+        let api: Service =
+            serde_json::from_str(include_str!("../../../examples/hardened-service.json")).unwrap();
+        assert_eq!(api.depends_on.len(), 2);
+        assert_eq!(api.volumes[0].target, "/srv/uploads");
+        let h = api.hardening.as_option().unwrap();
+        assert!(h.read_only && h.no_new_privileges && h.init);
+        assert_eq!(h.cap_drop, ["all"]);
+        assert_eq!(h.stop_grace_period, "30s");
+    }
 
     #[test]
     fn command_words() {

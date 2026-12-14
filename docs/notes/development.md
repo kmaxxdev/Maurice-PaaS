@@ -75,6 +75,10 @@ Services and secrets:
 printf 's3cret' | marik secret set <ws> pg_admin --env dev   # encrypted in PostgreSQL, pushed to podman as dev-pg_admin
 printf 'key…'   | marik secret set <ws> deploy_key           # no --env: shared by the workspace (deploy keys)
 maurice secret delete <ws> pg_admin --env dev                # all versions and the podman secret; refused while in use
+marik var set <ws> API_HOST api.example.com [--env prod]   # plain value; prints a plan per environment that uses it
+marik var list <ws>  /  marik var delete <ws> API_HOST     # delete is refused while a template needs it
+# env value {"key":"API_URL","template":"https://${API_HOST}/v1"}; build args take the same syntax
+# (secrets refused there); ${X:-default}, ${X:?message}, $$ = literal $; {{svc.public_url}} / {{svc.domain}}
 marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan shows the unit diff
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads

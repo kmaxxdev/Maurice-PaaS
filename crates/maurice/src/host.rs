@@ -290,6 +290,7 @@ async fn selftest(
             },
             environments: vec![maurice_core::Environment {
                 env: maurice_core::Env::Dev,
+                bindings: Default::default(),
                 projects: vec![maurice_core::Project {
                     name: "selftest".into(),
                     git_repo: None,
@@ -319,6 +320,8 @@ async fn selftest(
                         command: vec![],
                         ulimits: vec![],
                         routes: vec![],
+                        depends_on: vec![],
+                        hardening: maurice_core::Hardening::default(),
                     }],
                 }],
             }],

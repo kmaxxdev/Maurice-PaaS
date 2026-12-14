@@ -128,6 +128,12 @@ pub enum PlanPayload {
         units: Vec<UnitText>,
         /// Unit of this service to restart if it is already running.
         running_unit: Option<String>,
+        /// `depends_on` (0009; plans made before it carry none).
+        #[serde(default)]
+        depends_on: Vec<maurice_db::ServiceDepRow>,
+        /// Declared volumes; `None` keeps the stored ones.
+        #[serde(default)]
+        volumes: Option<Vec<maurice_db::VolumeRow>>,
     },
     /// Start or restart from the current units; for build sources, clone and build first.
     DeployService {
@@ -142,6 +148,9 @@ pub enum PlanPayload {
         /// changes nothing. Plans stored before this field always deploy.
         #[serde(default)]
         noop: bool,
+        /// Jobs to run and dependencies to wait for before the service starts.
+        #[serde(default)]
+        dependencies: Vec<crate::deploy_deps::DependencyStep>,
     },
     DeleteService {
         workspace_id: Uuid,
@@ -159,12 +168,24 @@ pub enum PlanPayload {
         workspace_id: Uuid,
         environment: String,
         op: crate::edge::EdgeOp,
+        /// Services whose `{{svc.domain}}` / `{{svc.public_url}}` values change with
+        /// it, re-rendered as for a variable change. Plans stored before this field
+        /// refresh nothing.
+        #[serde(default)]
+        refresh: Vec<crate::variables::RefreshService>,
     },
     /// Restore a backup into a scratch service or in place (ADR-013).
     Backup {
         workspace_id: Uuid,
         environment: String,
         op: crate::backups::BackupOp,
+    },
+    /// Rewrite the units of services a changed variable reaches, compose their template
+    /// secrets again and restart the ones that run. Rows stay as they are.
+    RefreshUnits {
+        workspace_id: Uuid,
+        environment: String,
+        services: Vec<crate::variables::RefreshService>,
     },
 }
 
@@ -441,13 +462,15 @@ pub(crate) struct Loaded {
     secret_refs: HashMap<Uuid, SecretRef>,
     /// Latest version of each secret by (environment id, name); `None` = shared.
     secret_ids: HashMap<(Option<Uuid>, String), Uuid>,
+    /// Variables for templates, workspace-wide and per environment.
+    pub(crate) variables: Vec<maurice_db::VariableRow>,
 }
 
 impl Loaded {
-    fn environment(&self, name: &str) -> Option<&EnvironmentRow> {
+    pub(crate) fn environment(&self, name: &str) -> Option<&EnvironmentRow> {
         self.environments.iter().find(|e| e.name == name)
     }
-    fn environment_name(&self, id: Uuid) -> Option<&str> {
+    pub(crate) fn environment_name(&self, id: Uuid) -> Option<&str> {
         self.environments
             .iter()
             .find(|e| e.id == id)
@@ -472,17 +495,54 @@ impl Loaded {
             .or_else(|| self.secret_ids.get(&(None, name.to_string())))
             .copied()
     }
+    /// Whether a secret and a variable of this name would both be visible in some
+    /// environment (a shared one is visible in all): templates could not tell them apart.
+    pub(crate) fn name_clash(&self, environment_id: Option<Uuid>, name: &str) -> Option<&str> {
+        let overlaps =
+            |e: Option<Uuid>| e.is_none() || environment_id.is_none() || e == environment_id;
+        if self
+            .secret_ids
+            .keys()
+            .any(|(e, n)| n == name && overlaps(*e))
+        {
+            Some("secret")
+        } else if self
+            .variables
+            .iter()
+            .any(|v| v.name == name && overlaps(v.environment_id))
+        {
+            Some("variable")
+        } else {
+            None
+        }
+    }
     fn shared_secret_id(&self, name: &str) -> Option<Uuid> {
         self.secret_ids.get(&(None, name.to_string())).copied()
     }
     pub(crate) fn core(&self) -> maurice_core::Workspace {
-        model_map::workspace_to_core(
+        self.core_with_variables(&self.variables)
+    }
+    /// Give a model built from other service rows this workspace's variables and
+    /// secrets, so its templates resolve as they will.
+    pub(crate) fn bind(&self, core: &mut maurice_core::Workspace) {
+        let secrets: Vec<(Option<Uuid>, String)> = self.secret_ids.keys().cloned().collect();
+        model_map::apply_bindings(core, &self.environments, &self.variables, &secrets);
+    }
+    /// The model as it would be with these variables instead of the stored ones.
+    pub(crate) fn core_with_variables(
+        &self,
+        variables: &[maurice_db::VariableRow],
+    ) -> maurice_core::Workspace {
+        let mut core = model_map::workspace_to_core(
             &self.ws,
             &self.environments,
             &self.projects,
             &self.services,
             &self.secret_podman_name(),
-        )
+        );
+        let secrets: Vec<(Option<Uuid>, String)> = self.secret_ids.keys().cloned().collect();
+        model_map::apply_bindings(&mut core, &self.environments, variables, &secrets);
+        core
     }
 }
 
@@ -503,6 +563,7 @@ pub(crate) async fn load(state: &State, workspace_id: Uuid) -> Result<Loaded, Co
     let projects = state.store.list_projects(ws.id).await.map_err(internal)?;
     let services = state.store.list_services(ws.id).await.map_err(internal)?;
     let secrets = state.store.list_secrets(ws.id).await.map_err(internal)?;
+    let variables = state.store.list_variables(ws.id).await.map_err(internal)?;
     let env_name = |id: Option<Uuid>| {
         id.and_then(|id| environments.iter().find(|e| e.id == id))
             .map(|e| e.name.clone())
@@ -548,6 +609,7 @@ pub(crate) async fn load(state: &State, workspace_id: Uuid) -> Result<Loaded, Co
         services,
         secret_refs,
         secret_ids,
+        variables,
     })
 }
 
@@ -592,6 +654,37 @@ pub(crate) fn health_checked(svc: &maurice_core::Service) -> bool {
     )
 }
 
+/// Whether a changed unit of `svc` waits for the next run instead of being written
+/// now: an installed job's container unit is the one its last run used, which is how a
+/// deploy tells that the job's definition changed since (see
+/// [`maurice_core::deps::job_decision`]). A job that was never installed gets its unit
+/// at once; it has not run, so it runs on its next deploy either way.
+pub(crate) fn job_unit_held_back(
+    svc: &maurice_core::Service,
+    file_name: &str,
+    installed: bool,
+) -> bool {
+    svc.kind == maurice_core::ServiceKind::Job && installed && file_name.ends_with(".container")
+}
+
+/// Why a deploy of `svc` runs even when its unit is unchanged and up (see
+/// [`crate::deploy_plan::Observed::must_run`]).
+pub(crate) fn must_run(
+    svc: &maurice_core::Service,
+    steps: &[crate::deploy_deps::DependencyStep],
+) -> Option<&'static str> {
+    if svc.kind == maurice_core::ServiceKind::Job {
+        Some("it is a job: every deploy runs it")
+    } else if steps
+        .iter()
+        .any(|s| matches!(s, crate::deploy_deps::DependencyStep::RunJob { .. }))
+    {
+        Some("job steps run first")
+    } else {
+        None
+    }
+}
+
 /// A service on the host, next to the units a deploy would install.
 pub(crate) struct HostView {
     /// Rendered units that differ from the installed files: (file name, diff).
@@ -602,17 +695,19 @@ pub(crate) struct HostView {
 }
 
 impl HostView {
-    pub fn observed(
-        &self,
+    pub fn observed<'a>(
+        &'a self,
         health_checked: bool,
         image_rebuilt: bool,
-    ) -> crate::deploy_plan::Observed<'_> {
+        must_run: Option<&'a str>,
+    ) -> crate::deploy_plan::Observed<'a> {
         crate::deploy_plan::Observed {
             units_identical: self.differing.is_empty(),
             active_state: &self.status.active_state,
             health_checked,
             health: self.health.as_deref(),
             image_rebuilt,
+            must_run,
         }
     }
 }
@@ -670,8 +765,14 @@ fn deploy_changes(
     ws: &WorkspaceRow,
     t: &Target,
     image: &str,
+    is_job: bool,
 ) -> Vec<StoredChange> {
     use crate::deploy_plan::Runtime;
+    let job = if is_job {
+        " (job: runs to completion)"
+    } else {
+        ""
+    };
     let line = |kind: &str, target: String, diff: String| StoredChange {
         kind: kind.into(),
         target,
@@ -704,12 +805,12 @@ fn deploy_changes(
         )),
         Runtime::Start(why) => out.push(line(
             "start_unit",
-            format!("{} ← {image} ({why})", t.unit),
+            format!("{}{job} ← {image} ({why})", t.unit),
             String::new(),
         )),
         Runtime::Restart(why) => out.push(line(
             "restart_unit",
-            format!("{} ← {image} ({why})", t.unit),
+            format!("{}{job} ← {image} ({why})", t.unit),
             String::new(),
         )),
     }
@@ -748,19 +849,38 @@ pub(crate) async fn sync_ref_secrets(
             continue;
         };
         for e in &svc.env {
-            let maurice_core::EnvValue::Ref(r) = &e.value else {
-                continue;
-            };
-            let Some(resolved) = maurice_core::refs::resolve(&core, *env, r) else {
-                continue;
+            // A sensitive template is composed the same way, into a secret of its own.
+            let (r, resolved, name) = match &e.value {
+                maurice_core::EnvValue::Ref(r) => {
+                    let Some(resolved) = maurice_core::refs::resolve(&core, *env, r) else {
+                        continue;
+                    };
+                    let Some((target, field)) = maurice_core::validate::parse_ref(r) else {
+                        continue;
+                    };
+                    (
+                        r,
+                        resolved,
+                        maurice_core::refs::ref_secret_name(*env, target, field),
+                    )
+                }
+                maurice_core::EnvValue::Template(t) => {
+                    use maurice_core::template;
+                    let cx = template::Context::env_value(&core, *env, svc_name);
+                    let Ok(resolved) = template::resolve(&cx, t) else {
+                        continue;
+                    };
+                    (
+                        t,
+                        resolved,
+                        template::template_secret_name(*env, svc_name, &e.key),
+                    )
+                }
+                _ => continue,
             };
             if resolved.plain().is_some() {
                 continue;
             }
-            let Some((target, field)) = maurice_core::validate::parse_ref(r) else {
-                continue;
-            };
-            let name = maurice_core::refs::ref_secret_name(*env, target, field);
             if written.contains(&name) {
                 continue;
             }
@@ -834,7 +954,7 @@ fn image_of(svc: &maurice_core::Service, ws_name: &str, project: &str) -> String
 /// exist, so changing e.g. a health check would take the service down until the next
 /// deploy rebuilt it. The next deploy builds and switches the image as before. Images
 /// tagged before change detection (`localhost/<ws>/<env>/<svc>:<sha>`) count as well.
-fn upsert_image(
+pub(crate) fn upsert_image(
     svc: &maurice_core::Service,
     ws_name: &str,
     project: &str,
@@ -1575,6 +1695,25 @@ impl Services for ServicesSvc {
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
         }
+        // Dependencies resolve within the environment; unknown names stay in the model
+        // below so the validator reports them.
+        let same_env_id = |n: &str| {
+            loaded
+                .services
+                .iter()
+                .find(|s| s.service.name == n && s.service.environment_id == environment_id)
+                .map(|s| s.service.id)
+        };
+        let depends_on = model_map::deps_from_proto(&svc, service_id, &same_env_id)
+            .map_err(|e| invalid(e.to_string()))?;
+        // No volumes in the request keeps an existing service's volumes, so a client that
+        // does not know about them cannot unmount a database's data by omission.
+        let volumes = match model_map::volumes_from_proto(&svc, service_id)
+            .map_err(|e| invalid(e.to_string()))?
+        {
+            v if v.is_empty() && existing.is_some() => None,
+            v => Some(v),
+        };
         // Store only what the operator set: the default for well-known images is
         // computed at render time. A value equal to a default that older versions
         // stored (a client may round-trip it) counts as unset.
@@ -1602,13 +1741,21 @@ impl Services for ServicesSvc {
             ports: ports.clone(),
             env: env_vars.clone(),
             routes: existing.map(|e| e.routes.clone()).unwrap_or_default(),
+            depends_on: depends_on.clone(),
+            volumes: match (&volumes, existing) {
+                (Some(v), _) => v.clone(),
+                (None, Some(e)) => e.volumes.clone(),
+                (None, None) => vec![],
+            },
         };
-        let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        let mut core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        core_svc.depends_on = model_map::deps_to_core(&svc);
         let core_env_model = match core.environments.iter_mut().find(|e| e.env == env) {
             Some(e) => e,
             None => {
                 core.environments.push(maurice_core::Environment {
                     env,
+                    bindings: Default::default(),
                     projects: vec![],
                 });
                 core.environments.last_mut().expect("just pushed")
@@ -1648,6 +1795,20 @@ impl Services for ServicesSvc {
 
         // Host ports are global: refuse bindings already published by another service anywhere.
         let mut findings = findings;
+        // A volume left out is unmounted, never deleted.
+        if let Some(e) = existing {
+            let old = model_map::service_to_core(e, &loaded.secret_podman_name());
+            findings.extend(
+                maurice_core::hardening::volume_changes(
+                    env,
+                    &row.name,
+                    &old.volumes,
+                    &core_svc.volumes,
+                )
+                .iter()
+                .map(StoredFinding::from),
+            );
+        }
         for pr in self
             .state
             .store
@@ -1712,12 +1873,13 @@ impl Services for ServicesSvc {
         };
         // With validation errors the plan cannot be applied anyway; an unresolved
         // reference is then reported as a finding, not as a request error.
-        let units = match render_units(&core, env, &core_svc, &image, &version, deployed) {
+        let mut units = match render_units(&core, env, &core_svc, &image, &version, deployed) {
             Ok(units) => units,
             Err(_) if findings.iter().any(|f| f.severity == "error") => vec![],
             Err(e) => return Err(e),
         };
         let mut changes = Vec::new();
+        let mut held_back = Vec::new();
         for u in &units {
             let on_disk = self
                 .state
@@ -1726,15 +1888,30 @@ impl Services for ServicesSvc {
                 .await
                 .map_err(internal)?;
             let diff = unit_diff(on_disk.as_deref(), &u.content);
-            if !diff.is_empty() {
+            if diff.is_empty() {
+                continue;
+            }
+            if job_unit_held_back(&core_svc, &u.file_name, on_disk.is_some()) {
                 changes.push(StoredChange {
-                    kind: "write_unit".into(),
-                    target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                    kind: "unchanged".into(),
+                    target: format!(
+                        "{}/{} (job: the new unit is written when it next runs, on `marik service deploy {}`)",
+                        loaded.ws.unix_user, u.file_name, row.name
+                    ),
                     diff,
                     destructive: false,
                 });
+                held_back.push(u.file_name.clone());
+                continue;
             }
+            changes.push(StoredChange {
+                kind: "write_unit".into(),
+                target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                diff,
+                destructive: false,
+            });
         }
+        units.retain(|u| !held_back.contains(&u.file_name));
         if let Some(from) = &moved_from {
             changes.push(StoredChange {
                 kind: "move_service".into(),
@@ -1743,7 +1920,9 @@ impl Services for ServicesSvc {
                 destructive: false,
             });
         }
+        // A job is not restarted by a definition change: it runs on its next deploy.
         let running = existing.is_some()
+            && core_svc.kind != maurice_core::ServiceKind::Job
             && self
                 .state
                 .agent
@@ -1783,6 +1962,8 @@ impl Services for ServicesSvc {
                 .iter()
                 .any(|c| c.kind == "restart_unit")
                 .then_some(unit),
+            depends_on,
+            volumes,
         };
         Response::ok(store_plan(&self.state, &p, wid, payload, changes, findings).await?)
     }
@@ -1851,6 +2032,11 @@ impl Services for ServicesSvc {
                         } else {
                             req.version.trim().to_string()
                         };
+                        // Errors resolving a template are findings of the validator above.
+                        let resolve_args = |v: maurice_core::template::BuildValues<'_>| {
+                            maurice_core::template::resolve_build_args(&core, t.env, core_svc, v)
+                                .unwrap_or_else(|_| args.clone())
+                        };
                         let planned = crate::build_plan::plan_build(
                             &self.state,
                             loaded.ws.id,
@@ -1865,7 +2051,7 @@ impl Services for ServicesSvc {
                                 rev: &rev,
                                 dockerfile,
                                 context,
-                                args,
+                                args: &resolve_args,
                                 inputs,
                                 target: target.as_deref(),
                                 force: req.force_rebuild,
@@ -1889,6 +2075,12 @@ impl Services for ServicesSvc {
                 image
             }
         };
+        // Dependencies first: jobs to run, conditions to wait for (see `deploy_deps`).
+        // They come before the runtime decision, so its lines follow theirs.
+        let deps =
+            crate::deploy_deps::plan(&self.state, &loaded, &core, t.env, &core_svc.name).await;
+        changes.extend(deps.changes);
+        findings.extend(deps.findings);
         let mut noop = false;
         let mut runtime_lines = None;
         if image_known {
@@ -1921,9 +2113,17 @@ impl Services for ServicesSvc {
                     let decision = crate::deploy_plan::decide(&host.observed(
                         health_checked(core_svc),
                         build.as_ref().is_some_and(|b| b.force),
+                        must_run(core_svc, &deps.steps),
                     ));
                     noop = decision.is_noop();
-                    runtime_lines = Some(deploy_changes(&decision, &host, &loaded.ws, &t, &image));
+                    runtime_lines = Some(deploy_changes(
+                        &decision,
+                        &host,
+                        &loaded.ws,
+                        &t,
+                        &image,
+                        core_svc.kind == maurice_core::ServiceKind::Job,
+                    ));
                 }
             }
         }
@@ -1936,6 +2136,7 @@ impl Services for ServicesSvc {
             image,
             build,
             noop,
+            dependencies: deps.steps,
         };
         Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, findings).await?)
     }
@@ -2019,6 +2220,31 @@ impl Services for ServicesSvc {
                 unit_files.push(v.file_name);
             }
         }
+        // Dependents lose the dependency (their `depends_on` entry goes with it).
+        let dependents: Vec<String> = core
+            .environment(t.env)
+            .map(|e| {
+                e.services()
+                    .filter(|s| s.depends_on.iter().any(|d| d.service == full.service.name))
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let findings: Vec<StoredFinding> = if dependents.is_empty() {
+            vec![]
+        } else {
+            vec![StoredFinding {
+                severity: "warning".into(),
+                code: "delete.has_dependents".into(),
+                message: format!(
+                    "{} depend{} on '{}'; their depends_on entry is dropped with it",
+                    dependents.join(", "),
+                    if dependents.len() == 1 { "s" } else { "" },
+                    full.service.name
+                ),
+                target: format!("service:{}", full.service.name),
+            }]
+        };
         let payload = PlanPayload::DeleteService {
             workspace_id: loaded.ws.id,
             environment: t.env.to_string(),
@@ -2028,7 +2254,7 @@ impl Services for ServicesSvc {
             purge_volumes: policy != VolumePolicy::Keep,
             volumes,
         };
-        Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, vec![]).await?)
+        Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, findings).await?)
     }
 
     async fn restart(
@@ -2332,6 +2558,12 @@ impl Secrets for SecretsSvc {
             ),
             None => None,
         };
+        if loaded.name_clash(environment_id, req.name) == Some("variable") {
+            return Err(invalid(format!(
+                "'{}' is already a variable; templates could not tell the two apart",
+                req.name
+            )));
+        }
         let sealed = self.state.master_key.seal(req.value).map_err(internal)?;
         // Push to the host first: if podman refuses, nothing is recorded.
         self.state
@@ -2415,7 +2647,9 @@ impl Secrets for SecretsSvc {
         if ids.is_empty() {
             return Err(not_found("secret", &format!("{scope}/{}", req.name)));
         }
-        let users = secret_users(&loaded, &ids);
+        let podman = podman_secret_name(environment, req.name);
+        let mut users = secret_users(&loaded, &ids);
+        users.extend(template_secret_users(&loaded.core(), req.name, &podman));
         if !users.is_empty() {
             return Err(ConnectError::new(
                 ErrorCode::FailedPrecondition,
@@ -2426,7 +2660,6 @@ impl Secrets for SecretsSvc {
                 ),
             ));
         }
-        let podman = podman_secret_name(environment, req.name);
         let in_units = crate::secret_gc::secrets_in_units(&self.state, &loaded)
             .await
             .map_err(internal)?;
@@ -2470,6 +2703,53 @@ impl Secrets for SecretsSvc {
     }
 }
 
+/// Services whose templates use secret `name` as `${name}` where it is bound to
+/// `podman` (so a shadowed shared secret is not counted): in env values, in build args
+/// (refused there, yet still a use), and through variables whose values name it.
+pub(crate) fn template_secret_users(
+    core: &maurice_core::Workspace,
+    name: &str,
+    podman: &str,
+) -> Vec<String> {
+    let mut users = Vec::new();
+    for e in &core.environments {
+        if e.bindings.secrets.get(name).map(String::as_str) != Some(podman) {
+            continue;
+        }
+        for svc in e.services() {
+            let u = maurice_core::template::usage(&e.bindings, svc, name);
+            let via: Vec<&str> = e
+                .bindings
+                .variables
+                .iter()
+                .filter(|(v, value)| {
+                    let reaches = maurice_core::template::names_used(&e.bindings, value);
+                    let used = maurice_core::template::usage(&e.bindings, svc, v);
+                    reaches.contains(name) && (used.env || used.build)
+                })
+                .map(|(v, _)| v.as_str())
+                .collect();
+            let place = match (u.env, u.build) {
+                (true, true) => "env and build-arg templates",
+                (true, false) => "env templates",
+                (false, true) => "build-arg templates",
+                (false, false) => continue,
+            };
+            users.push(if via.is_empty() {
+                format!("service {}/{} ({place})", e.env, svc.name)
+            } else {
+                format!(
+                    "service {}/{} ({place}, through variable {})",
+                    e.env,
+                    svc.name,
+                    via.join(", ")
+                )
+            });
+        }
+    }
+    users
+}
+
 /// Services and projects that use any of these secret versions, for display.
 fn secret_users(loaded: &Loaded, ids: &[Uuid]) -> Vec<String> {
     let mut users: Vec<String> = loaded
@@ -2500,7 +2780,11 @@ pub struct PlansSvc {
     pub state: Arc<State>,
 }
 
-fn event(i: usize, status: apply_event::Status, detail: impl Into<String>) -> ApplyEvent {
+pub(crate) fn event(
+    i: usize,
+    status: apply_event::Status,
+    detail: impl Into<String>,
+) -> ApplyEvent {
     ApplyEvent {
         change_index: i as u32,
         status: status.into(),
@@ -2528,7 +2812,7 @@ pub(crate) fn volume_policy(purge_requested: bool, restored_from: Option<Uuid>) 
     }
 }
 
-/// Remove reference secrets nothing uses any more; a failure only costs a leftover
+/// Remove composed secrets (`ref-`, `tpl-`) nothing uses any more; a failure only costs a leftover
 /// secret, so it is logged and does not fail the apply.
 async fn prune_ref_secrets_logged(state: &State, workspace_id: Uuid, events: &mut Vec<ApplyEvent>) {
     let r = match load(state, workspace_id).await {
@@ -2539,7 +2823,7 @@ async fn prune_ref_secrets_logged(state: &State, workspace_id: Uuid, events: &mu
         Ok(gone) if !gone.is_empty() => events.push(event(
             0,
             apply_event::Status::STATUS_DONE,
-            format!("unused reference secrets removed: {}", gone.join(", ")),
+            format!("unused composed secrets removed: {}", gone.join(", ")),
         )),
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "removing unused reference secrets"),
@@ -2701,6 +2985,8 @@ pub(crate) async fn execute(
             env,
             units,
             running_unit,
+            depends_on,
+            volumes,
         } => {
             let ws = state
                 .store
@@ -2734,7 +3020,10 @@ pub(crate) async fn execute(
                 STARTED,
                 format!("saving {environment}/{}", service.name),
             ));
-            state.store.upsert_service(&service, &ports, &env).await?;
+            state
+                .store
+                .upsert_service(&service, &ports, &env, &depends_on, volumes.as_deref())
+                .await?;
             // The network unit is shared by the environment; writing it is idempotent.
             let env_kind = CoreEnv::parse(&environment)
                 .ok_or_else(|| anyhow::anyhow!("unknown environment '{environment}'"))?;
@@ -2799,6 +3088,7 @@ pub(crate) async fn execute(
             image,
             build,
             noop,
+            dependencies,
         } => {
             let ws = state
                 .store
@@ -2839,7 +3129,11 @@ pub(crate) async fn execute(
                 let stem = maurice_quadlet::unit_stem(env, &svc.name);
                 let host =
                     observe_host(state, &user, &units, &unit, &stem, health_checked(svc)).await?;
-                let d = crate::deploy_plan::decide(&host.observed(health_checked(svc), false));
+                let d = crate::deploy_plan::decide(&host.observed(
+                    health_checked(svc),
+                    false,
+                    must_run(svc, &dependencies),
+                ));
                 anyhow::ensure!(
                     d.is_noop(),
                     "{unit} changed since this plan was made ({}); make a new plan",
@@ -2877,6 +3171,7 @@ pub(crate) async fn execute(
             // Re-render the container unit with the image to run and mark it enabled, so it
             // comes back after a reboot. Units of never-deployed services carry no [Install].
             let settle;
+            let is_job;
             {
                 let loaded = load(state, workspace_id)
                     .await
@@ -2897,6 +3192,7 @@ pub(crate) async fn execute(
                 let version = maurice_quadlet::image_version(&image);
                 let units = render_units(&core, env, svc, &image, &version, true)
                     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                is_job = svc.kind == maurice_core::ServiceKind::Job;
                 settle = crate::settle::SettleConfig::for_health(match svc.health_cmd.as_deref() {
                     None | Some(maurice_core::HEALTH_CMD_NONE) => None,
                     Some(_) => Some(svc.health.worst_case_secs()),
@@ -2942,6 +3238,45 @@ pub(crate) async fn execute(
                 let r = crate::edge::sync_workspace_edge(state, workspace_id).await?;
                 events.push(event(idx, DONE, r));
                 idx += 1;
+            }
+            if !dependencies.is_empty() {
+                crate::deploy_deps::run_steps(
+                    state,
+                    plan_id,
+                    workspace_id,
+                    &user,
+                    &dependencies,
+                    events,
+                    idx,
+                )
+                .await?;
+                idx += 1;
+            }
+            if is_job {
+                return crate::deploy_deps::finish_job(
+                    state,
+                    &user,
+                    &unit,
+                    DeploymentRow {
+                        id: Uuid::now_v7(),
+                        service_id,
+                        plan_id,
+                        image_digest: image.clone(),
+                        git_sha,
+                        status: "starting".into(),
+                        started_at: OffsetDateTime::now_utc(),
+                        finished_at: None,
+                        input_hash: build.as_ref().and_then(|b| b.input_hash.clone()),
+                        inputs: build.as_ref().and_then(|b| b.inputs.clone()),
+                        input_commit: build.as_ref().and_then(|b| b.input_commit.clone()),
+                        image_ref: Some(image.clone()),
+                        build_reused: built.as_ref().map(|b| b.reused),
+                        base_digests: None,
+                    },
+                    events,
+                    idx,
+                )
+                .await;
             }
             let dep_id = Uuid::now_v7();
             let started = OffsetDateTime::now_utc();
@@ -3036,10 +3371,23 @@ pub(crate) async fn execute(
         }
         PlanPayload::EdgeChange {
             workspace_id,
-            environment: _,
+            environment,
             op,
+            refresh,
         } => {
             crate::edge::execute_edge(state, workspace_id, op, events).await?;
+            if !refresh.is_empty() {
+                // The new address is stored now; the services using it follow.
+                crate::variables::execute_refresh(
+                    state,
+                    workspace_id,
+                    &environment,
+                    refresh,
+                    events,
+                )
+                .await?;
+                prune_ref_secrets_logged(state, workspace_id, events).await;
+            }
         }
         PlanPayload::Backup {
             workspace_id,
@@ -3048,6 +3396,16 @@ pub(crate) async fn execute(
         } => {
             crate::backups::execute_op(state, plan_id, workspace_id, &environment, op, events, by)
                 .await?;
+        }
+        PlanPayload::RefreshUnits {
+            workspace_id,
+            environment,
+            services,
+        } => {
+            crate::variables::execute_refresh(state, workspace_id, &environment, services, events)
+                .await?;
+            // A template that no longer carries a secret leaves its `tpl-` secret unused.
+            prune_ref_secrets_logged(state, workspace_id, events).await;
         }
         PlanPayload::DeleteService {
             workspace_id,
@@ -3182,7 +3540,8 @@ impl Plans for PlansSvc {
             PlanPayload::UpsertService { environment, .. }
             | PlanPayload::DeployService { environment, .. }
             | PlanPayload::DeleteService { environment, .. }
-            | PlanPayload::EdgeChange { environment, .. } => {
+            | PlanPayload::EdgeChange { environment, .. }
+            | PlanPayload::RefreshUnits { environment, .. } => {
                 Need::apply().env_opt(CoreEnv::parse(environment))
             }
             PlanPayload::Backup { environment, .. } => {
@@ -3308,6 +3667,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: maurice_core::Hardening::default(),
         }
     }
 
@@ -3373,6 +3734,25 @@ mod tests {
     }
 
     #[test]
+    fn plans_stored_before_dependencies_still_load() {
+        let old = serde_json::json!({
+            "kind": "deploy_service",
+            "workspace_id": Uuid::nil(),
+            "environment": "dev",
+            "service_id": Uuid::nil(),
+            "unit": "dev-api.service",
+            "image": "docker.io/library/nginx:1",
+            "build": null
+        });
+        match serde_json::from_value::<super::PlanPayload>(old).unwrap() {
+            super::PlanPayload::DeployService { dependencies, .. } => {
+                assert!(dependencies.is_empty())
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
     fn plans_stored_before_change_detection_still_load() {
         let old = serde_json::json!({
             "repo": "git@example.invalid:shop.git",
@@ -3386,5 +3766,113 @@ mod tests {
         });
         let b: super::StoredBuild = serde_json::from_value(old).unwrap();
         assert!(b.commit.is_empty() && b.image_ref.is_empty() && !b.force);
+    }
+
+    /// A dev environment with these services and bindings, for template checks.
+    fn ws_with(
+        services: Vec<Service>,
+        variables: &[(&str, &str)],
+        secrets: &[(&str, &str)],
+    ) -> maurice_core::Workspace {
+        let mut bindings = maurice_core::Bindings::default();
+        for (k, v) in variables {
+            bindings.variables.insert(k.to_string(), v.to_string());
+        }
+        for (k, v) in secrets {
+            bindings.secrets.insert(k.to_string(), v.to_string());
+        }
+        maurice_core::Workspace {
+            name: "acme".into(),
+            unix_user: "mrk-acme".into(),
+            uid: 2001,
+            subuid_start: 200000,
+            subuid_len: 65536,
+            home: "/home/mrk-acme".into(),
+            cpu_slice: None,
+            port_block: maurice_core::PortBlock {
+                start: 20000,
+                size: 500,
+            },
+            environments: vec![maurice_core::Environment {
+                env: maurice_core::Env::Dev,
+                projects: vec![maurice_core::Project {
+                    name: "p".into(),
+                    git_repo: None,
+                    services,
+                }],
+                bindings,
+            }],
+        }
+    }
+
+    #[test]
+    fn secrets_used_by_templates_are_found() {
+        use maurice_core::{EnvValue, EnvVar};
+        let mut api = built("api");
+        api.source = Source::Image {
+            reference: "docker.io/library/alpine:3".into(),
+        };
+        api.env = vec![EnvVar {
+            key: "DATABASE_URL".into(),
+            value: EnvValue::Template("postgres://app:${pg_password}@db/app".into()),
+        }];
+        let mut worker = api.clone();
+        worker.name = "worker".into();
+        worker.env = vec![EnvVar {
+            key: "DSN".into(),
+            value: EnvValue::Template("${DSN_BASE}/jobs".into()),
+        }];
+        let mut web = built("web");
+        if let Source::Build { args, .. } = &mut web.source {
+            args.insert("TOKEN".into(), "${api_token}".into());
+        }
+        let idle = built("idle");
+        let ws = ws_with(
+            vec![api, worker, web, idle],
+            &[("DSN_BASE", "postgres://app:${pg_password}@db")],
+            &[
+                ("pg_password", "dev-pg_password"),
+                ("api_token", "ws-api_token"),
+            ],
+        );
+        let users = super::template_secret_users(&ws, "pg_password", "dev-pg_password");
+        assert_eq!(
+            users,
+            [
+                "service dev/api (env templates)",
+                "service dev/worker (env templates, through variable DSN_BASE)"
+            ]
+        );
+        assert_eq!(
+            super::template_secret_users(&ws, "api_token", "ws-api_token"),
+            ["service dev/web (build-arg templates)"]
+        );
+        // A shared secret that the environment's own one shadows is not in use.
+        assert!(super::template_secret_users(&ws, "pg_password", "ws-pg_password").is_empty());
+        assert!(super::template_secret_users(&ws, "unused", "dev-unused").is_empty());
+    }
+
+    #[test]
+    fn only_an_installed_jobs_container_unit_waits_for_its_run() {
+        let mut job = built("migrate");
+        job.kind = ServiceKind::Job;
+        assert!(super::job_unit_held_back(
+            &job,
+            "dev-migrate.container",
+            true
+        ));
+        // Never installed: written at once, it runs on its first deploy anyway.
+        assert!(!super::job_unit_held_back(
+            &job,
+            "dev-migrate.container",
+            false
+        ));
+        assert!(!super::job_unit_held_back(
+            &job,
+            "dev-migrate-cache.volume",
+            true
+        ));
+        let web = built("web");
+        assert!(!super::job_unit_held_back(&web, "dev-web.container", true));
     }
 }

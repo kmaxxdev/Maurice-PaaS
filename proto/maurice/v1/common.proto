@@ -14,11 +14,13 @@ enum Env {
 }
 
 // Deploy strategy follows from the kind: stateless services roll blue-green,
-// stateful services restart in place and are backed up.
+// stateful services restart in place and are backed up, jobs run to completion as a
+// deploy step (a migration, a seed) and are never restarted or started at boot.
 enum ServiceKind {
   SERVICE_KIND_UNSPECIFIED = 0;
   SERVICE_KIND_STATELESS = 1;
   SERVICE_KIND_STATEFUL = 2;
+  SERVICE_KIND_JOB = 3;
 }
 
 // What a token (or a CLI tier) is allowed to do.

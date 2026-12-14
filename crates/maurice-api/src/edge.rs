@@ -446,6 +446,8 @@ impl EdgeSvc {
         op: EdgeOp,
         label: String,
     ) -> ServiceResult<Plan> {
+        let mut core = core;
+        loaded.bind(&mut core);
         let mut findings: Vec<StoredFinding> = maurice_core::validate_workspace(&core)
             .iter()
             .filter(|f| {
@@ -455,6 +457,29 @@ impl EdgeSvc {
             })
             .map(StoredFinding::from)
             .collect();
+        // A value that reads a public address this change leaves without exactly one
+        // domain cannot be rendered: that service keeps its current value, and the plan
+        // warns. Changing a domain is two edge plans (add the new one, remove the old
+        // one), and only the second resolves again; refusing the first would make a
+        // domain impossible to change while a template reads it. Services whose values
+        // still resolve are re-rendered.
+        let broken = crate::variables::new_template_errors(&loaded.core(), &core);
+        let broken_services: Vec<String> = broken
+            .iter()
+            .filter_map(|f| finding_service(&f.target))
+            .map(str::to_string)
+            .collect();
+        findings.extend(broken.iter().map(|f| StoredFinding {
+            severity: "warning".into(),
+            code: f.code.to_string(),
+            message: format!(
+                "{}; the service keeps its current value until the address resolves again",
+                f.message
+            ),
+            target: f.target.clone(),
+        }));
+        let refresh = address_refresh(&self.state, loaded, &core, env, &broken_services).await?;
+        findings.extend(refresh.findings);
         // Domains are unique on the whole host, not only in this workspace.
         for d in extra_domains {
             if let Some(existing) = self
@@ -579,13 +604,85 @@ impl EdgeSvc {
                 c.destructive = false;
             }
         }
+        changes.extend(refresh.changes);
         let payload = PlanPayload::EdgeChange {
             workspace_id: loaded.ws.id,
             environment: env.to_string(),
             op,
+            refresh: refresh.services,
         };
         Response::ok(store_plan(&self.state, p, loaded.ws.id, payload, changes, findings).await?)
     }
+}
+
+/// Services of `env` whose values use the public address of a service whose routes
+/// differ between the stored model and `after`, re-rendered against `after`.
+async fn address_refresh(
+    state: &State,
+    loaded: &crate::services::Loaded,
+    after: &maurice_core::Workspace,
+    env: CoreEnv,
+    skip: &[String],
+) -> Result<crate::variables::EnvRefresh, ConnectError> {
+    let before = loaded.core();
+    let (Some(old), Some(new)) = (before.environment(env), after.environment(env)) else {
+        return Ok(Default::default());
+    };
+    let changed: Vec<&str> = new
+        .services()
+        .filter(|s| {
+            old.services()
+                .find(|o| o.name == s.name)
+                .is_none_or(|o| o.routes != s.routes)
+        })
+        .map(|s| s.name.as_str())
+        .collect();
+    let mut targets = Vec::new();
+    for svc in new.services().filter(|s| !skip.contains(&s.name)) {
+        let mut u = maurice_core::template::Usage::default();
+        for c in &changed {
+            let x = maurice_core::template::public_address_usage(&new.bindings, svc, c);
+            u.env |= x.env;
+            u.build |= x.build;
+        }
+        if u.env || u.build {
+            targets.push((svc.name.clone(), u));
+        }
+    }
+    if targets.is_empty() {
+        return Ok(Default::default());
+    }
+    let cause = changed
+        .iter()
+        .map(|c| format!("the public address of {c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let touches = |b: &maurice_core::Bindings, t: &str| {
+        maurice_core::template::refs_reached(b, t).iter().any(|r| {
+            maurice_core::validate::parse_ref(r)
+                .is_some_and(|(t, f)| changed.contains(&t) && matches!(f, "domain" | "public_url"))
+        })
+    };
+    let mut r =
+        crate::variables::plan_refresh(state, loaded, after, env, &targets, &cause, &touches)
+            .await?;
+    // Errors the consumers had before this change are not this change's to fix; new
+    // template errors are reported by the caller.
+    let existing: Vec<(String, String)> = maurice_core::validate_workspace(&before)
+        .into_iter()
+        .map(|f| (f.code.to_string(), f.target))
+        .collect();
+    r.findings.retain(|f| {
+        f.severity != "error" || !existing.contains(&(f.code.clone(), f.target.clone()))
+    });
+    Ok(r)
+}
+
+/// The service a finding is about (`service:<name>`, `env:<name>/<key>`).
+fn finding_service(target: &str) -> Option<&str> {
+    target
+        .strip_prefix("service:")
+        .or_else(|| target.strip_prefix("env:")?.split('/').next())
 }
 
 /// Services with one of them replaced by an edited copy.
@@ -943,3 +1040,15 @@ impl Edge for EdgeSvc {
 
 #[allow(dead_code)]
 fn _unused(_: ErrorCode) {}
+
+#[cfg(test)]
+mod tests {
+    use super::finding_service;
+
+    #[test]
+    fn findings_name_their_service() {
+        assert_eq!(finding_service("service:web"), Some("web"));
+        assert_eq!(finding_service("env:web/API_URL"), Some("web"));
+        assert_eq!(finding_service("port:web/80"), None);
+    }
+}
