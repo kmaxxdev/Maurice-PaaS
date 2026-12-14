@@ -1059,6 +1059,54 @@ impl Agent for HostAgent {
         }
     }
 
+    async fn list_images(&self, user: &UserRef, repository: &str) -> Result<Vec<String>> {
+        crate::validate_image_ref(&format!("{repository}:x"))?;
+        let filter = format!("reference={repository}");
+        let out = self
+            .run_as_user_with_stdin(
+                user,
+                &[
+                    "podman",
+                    "images",
+                    "--noheading",
+                    "--filter",
+                    &filter,
+                    "--format",
+                    "{{.Repository}}:{{.Tag}}",
+                ],
+                b"",
+            )
+            .await?;
+        let mut refs: Vec<String> = out
+            .lines()
+            .map(str::trim)
+            .filter(|r| {
+                r.rsplit_once(':')
+                    .is_some_and(|(repo, tag)| repo == repository && tag != "<none>")
+            })
+            .map(str::to_string)
+            .collect();
+        refs.dedup();
+        Ok(refs)
+    }
+
+    async fn remove_image(&self, user: &UserRef, image_ref: &str) -> Result<()> {
+        crate::validate_image_ref(image_ref)?;
+        // No --force: an image a container uses must stay.
+        self.run_as_user_with_stdin(user, &["podman", "rmi", image_ref], b"")
+            .await
+            .map(drop)
+    }
+
+    async fn prune_images(&self, user: &UserRef) -> Result<usize> {
+        // Dangling images only (no --all, no --build-cache): layers a kept image still
+        // needs stay, so the layer cache of current builds survives.
+        let out = self
+            .run_as_user_with_stdin(user, &["podman", "image", "prune", "--force"], b"")
+            .await?;
+        Ok(out.lines().filter(|l| !l.trim().is_empty()).count())
+    }
+
     async fn container_stats(
         &self,
         user: &UserRef,

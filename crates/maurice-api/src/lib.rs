@@ -12,6 +12,7 @@ pub mod crypto;
 mod deploy_plan;
 pub mod edge;
 pub mod exec;
+mod image_gc;
 pub mod model_map;
 mod secret_gc;
 pub mod services;

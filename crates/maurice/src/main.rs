@@ -52,6 +52,11 @@ enum Command {
         /// MAURICE_PORT_RANGE from the environment or /etc/maurice/maurice.env.
         #[arg(long, env = "MAURICE_PORT_RANGE")]
         port_range: Option<String>,
+        /// Previous images of a built service kept for rollback after a deploy, besides
+        /// the current one (default 2). Defaults to MAURICE_IMAGE_KEEP from the
+        /// environment or /etc/maurice/maurice.env.
+        #[arg(long, env = "MAURICE_IMAGE_KEEP")]
+        image_keep: Option<u32>,
     },
     /// Sign in to the panel and store a token for the other commands.
     Login {
@@ -196,6 +201,7 @@ async fn run() -> anyhow::Result<()> {
             database_url,
             dry_run,
             port_range,
+            image_keep,
         } => {
             tier.require_at_least(Tier::Maurice)?;
             let database_url = match database_url {
@@ -231,6 +237,15 @@ async fn run() -> anyhow::Result<()> {
                 .or_else(|| read_env_file_var("/etc/maurice/maurice.env", "MAURICE_PORT_RANGE"))
             {
                 state.port_range = maurice_api::services::parse_port_range(&range)?;
+            }
+            if let Some(keep) = match image_keep {
+                Some(k) => Some(k),
+                None => read_env_file_var("/etc/maurice/maurice.env", "MAURICE_IMAGE_KEEP")
+                    .map(|v| v.trim().parse::<u32>())
+                    .transpose()
+                    .map_err(|e| anyhow::anyhow!("MAURICE_IMAGE_KEEP: {e}"))?,
+            } {
+                state.image_keep = keep;
             }
             state.internal_addr = std::env::var("MAURICE_INTERNAL_ADDR")
                 .ok()

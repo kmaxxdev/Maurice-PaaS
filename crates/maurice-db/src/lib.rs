@@ -795,6 +795,22 @@ impl Store {
         .await?)
     }
 
+    /// Images of a service's healthy deployments, newest first, each once.
+    pub async fn recent_deployment_images(
+        &self,
+        service_id: Uuid,
+        limit: i64,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "select image_digest from deployments where service_id = $1 and status = 'healthy'
+             group by image_digest order by max(started_at) desc limit $2",
+        )
+        .bind(service_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn latest_deployment(
         &self,
         service_id: Uuid,

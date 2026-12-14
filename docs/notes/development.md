@@ -135,6 +135,12 @@ human token; tokens for bots are created with "human" off. Every state change wr
 (Settings page or `Auth.ListAudit`). The CLI sends its tier (`marik`, `maurice`, …) in the
 `Maurice-Tier` header so the audit log shows how a change was made.
 
+Old images of built services are collected after every successful deploy of one: the images of
+that service which no deployment keeps (per service of the workspace, the current image and the
+previous `MAURICE_IMAGE_KEEP`, default 2, plus anything an installed unit names) are untagged, then
+`podman image prune` removes dangling images. It runs without `--all` and `--build-cache`, so
+base images and the layer cache that kept images need stay.
+
 Short image names resolve to Docker Hub: `host prepare` writes
 `/etc/containers/registries.conf.d/50-maurice.conf` (`unqualified-search-registries = ["docker.io"]`,
 `short-name-mode = "permissive"`), read by every workspace user, so `FROM caddy:2-alpine` builds

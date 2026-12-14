@@ -38,6 +38,8 @@ pub struct State {
     pub maurice_bin: String,
     /// One backup operation at a time per service.
     pub backup_locks: crate::backups::Locks,
+    /// Previous images of a built service kept for rollback (see `image_gc`).
+    pub image_keep: u32,
 }
 
 impl State {
@@ -53,6 +55,7 @@ impl State {
             host_edge_dir: "/etc/maurice/edge".into(),
             maurice_bin: "/usr/local/bin/maurice".into(),
             backup_locks: Default::default(),
+            image_keep: crate::image_gc::DEFAULT_KEEP_PREVIOUS,
         }
     }
 }
@@ -3018,6 +3021,17 @@ pub(crate) async fn execute(
                 events.push(event(idx + 1, STARTED, "workspace edge"));
                 let r = crate::edge::sync_workspace_edge(state, workspace_id).await?;
                 events.push(event(idx + 1, DONE, r));
+            }
+            // Images no deployment keeps for rollback; a failure only leaves them.
+            if build.is_some() {
+                let r = match load(state, workspace_id).await {
+                    Ok(loaded) => crate::image_gc::collect(state, &loaded, service_id).await,
+                    Err(e) => Err(anyhow::anyhow!(e.to_string())),
+                };
+                match r {
+                    Ok(c) => events.push(event(idx + 1, DONE, format!("images: {c}"))),
+                    Err(e) => tracing::warn!(error = %e, "collecting old images"),
+                }
             }
         }
         PlanPayload::EdgeChange {

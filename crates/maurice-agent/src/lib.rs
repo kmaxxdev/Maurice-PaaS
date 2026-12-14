@@ -180,6 +180,20 @@ pub trait Agent: Send + Sync {
     async fn image_exists(&self, _user: &UserRef, _image_ref: &str) -> Result<bool> {
         Err(unsupported("image_exists"))
     }
+    /// Tagged references of a `localhost/…` repository in the user's image store.
+    async fn list_images(&self, _user: &UserRef, _repository: &str) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+    /// Untag a `localhost/…` image, removing it when no other tag holds it. An image a
+    /// container uses is refused by podman and stays.
+    async fn remove_image(&self, _user: &UserRef, _image_ref: &str) -> Result<()> {
+        Ok(())
+    }
+    /// `podman image prune`: dangling images only. Build cache layers that a kept
+    /// image still needs are not pruned. Returns how many images went.
+    async fn prune_images(&self, _user: &UserRef) -> Result<usize> {
+        Ok(0)
+    }
 
     // --- files in the workspace home outside the quadlet dir (edge config), relative paths ---
     async fn write_user_file(&self, user: &UserRef, rel_path: &str, content: &str) -> Result<()>;
@@ -682,6 +696,13 @@ pub enum Op {
         user: String,
         name: String,
     },
+    RemoveImage {
+        user: String,
+        image: String,
+    },
+    PruneImages {
+        user: String,
+    },
     BuildImage {
         user: String,
         repo: String,
@@ -918,6 +939,41 @@ impl Agent for DryRunAgent {
             name: name.into(),
         });
         Ok(())
+    }
+    async fn list_images(&self, user: &UserRef, repository: &str) -> Result<Vec<String>> {
+        // What this process "built" and did not remove since.
+        let ops = self.ops.lock().expect("dry-run log");
+        let mut images: Vec<String> = Vec::new();
+        for op in ops.iter() {
+            match op {
+                Op::BuildImage { user: u, image, .. }
+                    if *u == user.name
+                        && image.rsplit_once(':').is_some_and(|(r, _)| r == repository)
+                        && !images.contains(image) =>
+                {
+                    images.push(image.clone())
+                }
+                Op::RemoveImage { user: u, image } if *u == user.name => {
+                    images.retain(|i| i != image)
+                }
+                _ => {}
+            }
+        }
+        Ok(images)
+    }
+    async fn remove_image(&self, user: &UserRef, image_ref: &str) -> Result<()> {
+        validate_image_ref(image_ref)?;
+        self.record(Op::RemoveImage {
+            user: user.name.clone(),
+            image: image_ref.into(),
+        });
+        Ok(())
+    }
+    async fn prune_images(&self, user: &UserRef) -> Result<usize> {
+        self.record(Op::PruneImages {
+            user: user.name.clone(),
+        });
+        Ok(0)
     }
     async fn read_journal(
         &self,
