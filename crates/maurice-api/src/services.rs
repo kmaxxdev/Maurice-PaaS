@@ -2724,7 +2724,7 @@ pub(crate) fn volume_policy(purge_requested: bool, restored_from: Option<Uuid>) 
     }
 }
 
-/// Remove reference secrets nothing uses any more; a failure only costs a leftover
+/// Remove composed secrets (`ref-`, `tpl-`) nothing uses any more; a failure only costs a leftover
 /// secret, so it is logged and does not fail the apply.
 async fn prune_ref_secrets_logged(state: &State, workspace_id: Uuid, events: &mut Vec<ApplyEvent>) {
     let r = match load(state, workspace_id).await {
@@ -2735,7 +2735,7 @@ async fn prune_ref_secrets_logged(state: &State, workspace_id: Uuid, events: &mu
         Ok(gone) if !gone.is_empty() => events.push(event(
             0,
             apply_event::Status::STATUS_DONE,
-            format!("unused reference secrets removed: {}", gone.join(", ")),
+            format!("unused composed secrets removed: {}", gone.join(", ")),
         )),
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "removing unused reference secrets"),
@@ -3303,6 +3303,8 @@ pub(crate) async fn execute(
         } => {
             crate::variables::execute_refresh(state, workspace_id, &environment, services, events)
                 .await?;
+            // A template that no longer carries a secret leaves its `tpl-` secret unused.
+            prune_ref_secrets_logged(state, workspace_id, events).await;
         }
         PlanPayload::DeleteService {
             workspace_id,
