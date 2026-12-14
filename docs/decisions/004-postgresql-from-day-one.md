@@ -1,6 +1,7 @@
 # ADR-004: PostgreSQL from day one
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** PostgreSQL is installed by `host prepare` as a system Quadlet unit, as decided. Scheduled backups of the panel's own database do not exist yet; the backup feature (ADR-013) covers workspace services only.
 - **Date:** 2026-10-22
 - **Issue:** —
 

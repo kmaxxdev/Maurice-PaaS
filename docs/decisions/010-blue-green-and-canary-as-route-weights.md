@@ -1,6 +1,7 @@
 # ADR-010: Zero-downtime deploys and canary as weights on a workspace edge route
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** **Not implemented; the code differs.** The renderer emits one unit per service, `<env>-<service>.container`, not a template `<service>@.container`. The container is named `<env>-<service>-<image version>` (the image tag, `in-<input hash>` for built images), and a deploy restarts that one unit in place. Blue-green and canary (#24, #36) have to start from this naming or replace it; revisit this record before building them.
 - **Date:** 2026-11-03
 - **Issue:** #20
 

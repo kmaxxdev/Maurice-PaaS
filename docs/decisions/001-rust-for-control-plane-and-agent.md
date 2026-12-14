@@ -1,6 +1,7 @@
 # ADR-001: Rust for the control plane and the agent
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** The agent drives systemd and Podman through their command-line tools (`systemd-run -M <user>@ --user`, `systemctl`, `podman`) with fixed argument lists, not through `zbus` and a generated Podman REST client. Queries are runtime-checked, not `sqlx::query!` (#17). There is no static musl build yet.
 - **Date:** 2026-10-22
 - **Issue:** #2
 

@@ -1,6 +1,7 @@
 # ADR-009: Two-tier edge: host Caddy and a workspace edge per environment
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** Implemented on 2026-11-03 with the changes listed under "Implementation notes" (one workspace edge per workspace, config files and `caddy reload` instead of the admin API). DNS-01 and wildcard certificates are not implemented; TLS through ACME has not been verified on a public domain yet.
 - **Date:** 2026-11-03
 - **Issue:** #19
 

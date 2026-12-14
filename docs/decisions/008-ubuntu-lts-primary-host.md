@@ -1,6 +1,7 @@
 # ADR-008: Ubuntu 26.04 LTS as the primary host
 
 - **Status:** accepted, supersedes [[003-fedora-family-host-and-selinux]]
+- **State of the code (2026-12-14):** `host prepare` does touch AppArmor after all: it adds a local rule to the pasta profile so podman can stop rootless containers (see `docs/notes/dev-vm.md`). Fedora and Debian 13 have not been tried yet.
 - **Date:** 2026-10-22
 - **Issue:** #4
 
