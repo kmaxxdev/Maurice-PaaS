@@ -1321,7 +1321,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "maurice"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1346,7 +1346,7 @@ dependencies = [
 
 [[package]]
 name = "maurice-agent"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "maurice-core",
@@ -1359,7 +1359,7 @@ dependencies = [
 
 [[package]]
 name = "maurice-api"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "maurice-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "hex",
  "serde",
@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "maurice-db"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "maurice-quadlet"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "maurice-core",
  "serde_json",
