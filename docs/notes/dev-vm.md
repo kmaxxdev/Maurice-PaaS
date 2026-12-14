@@ -1,5 +1,9 @@
 # Development VM
 
+The sections dated 2026-10-23 below record what was verified at the time; some details have
+changed since (builds now use a per-project git mirror and `in-<hash>` image tags, `host prepare`
+installs `maurice.service`). Current behaviour is in the [guides](../README.md).
+
 The agent must be exercised against real system users, `systemd --user` and rootless Podman without touching the development machine's own users. A libvirt VM running Ubuntu 26.04 LTS stands in for the production host (ADR-008). A second, Fedora VM can be created for the SELinux path.
 
 ## One-time host setup
