@@ -620,13 +620,15 @@ impl Agent for HostAgent {
 
     async fn set_secret(&self, user: &UserRef, name: &str, value: &[u8]) -> Result<()> {
         validate_secret_name(name)?;
-        // Replace if present: podman has no upsert, so remove first and ignore "not found".
-        let _ = self
-            .run_as_user_with_stdin(user, &["podman", "secret", "rm", name], b"")
-            .await;
-        self.run_as_user_with_stdin(user, &["podman", "secret", "create", name, "-"], value)
-            .await
-            .map(drop)
+        // `--replace` updates an existing secret and creates a missing one, so the first
+        // set of a name does not leave a failed `podman secret rm` in the journal.
+        self.run_as_user_with_stdin(
+            user,
+            &["podman", "secret", "create", "--replace", name, "-"],
+            value,
+        )
+        .await
+        .map(drop)
     }
 
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult> {
