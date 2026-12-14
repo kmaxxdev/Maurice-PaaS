@@ -281,9 +281,34 @@ pub fn resolve(ws: &Workspace, env: Env, r: &str) -> Option<Resolved> {
     }
 }
 
-/// The default health check that was stored for PostgreSQL images before the check
-/// followed `POSTGRES_USER`; an upsert treats it as "no command given".
+/// The default health check for PostgreSQL images without their own role.
 pub const LEGACY_PG_HEALTH_CMD: &str = "pg_isready -U postgres";
+
+/// Health commands that earlier versions wrote into the service row as the default
+/// (the default is now computed when the unit is rendered, so it follows Maurice's
+/// improvements). A stored value equal to one of these was not chosen by the operator
+/// and counts as "no command given"; migration 0004 clears them in existing rows.
+pub const LEGACY_DEFAULT_HEALTH_CMDS: &[&str] = &[
+    LEGACY_PG_HEALTH_CMD,
+    "pg_isready -U $POSTGRES_USER",
+    "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB",
+    r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#,
+    "redis-cli ping",
+];
+
+/// Whether a stored health command is one of the old defaults.
+pub fn is_legacy_default_health_cmd(cmd: &str) -> bool {
+    LEGACY_DEFAULT_HEALTH_CMDS.contains(&cmd.trim())
+}
+
+/// The service with its health command filled in from [`default_health_cmd`] when the
+/// operator set none; what validation, rendering and the deploy see.
+pub fn with_default_health(mut svc: Service) -> Service {
+    if svc.health_cmd.is_none() {
+        svc.health_cmd = default_health_cmd(&svc);
+    }
+    svc
+}
 
 /// Health check for well-known images when the service names none, so `Notify=healthy`
 /// works out of the box. PostgreSQL checks as the service's own role and database:

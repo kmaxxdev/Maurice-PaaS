@@ -1385,10 +1385,16 @@ impl Services for ServicesSvc {
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
         }
-        // No health command given (or the old fixed PostgreSQL default, which a client
-        // round-trips from an earlier upsert): the default for well-known images.
-        let defaulted = row.health_cmd.is_none()
-            || row.health_cmd.as_deref() == Some(maurice_core::refs::LEGACY_PG_HEALTH_CMD);
+        // Store only what the operator set: the default for well-known images is
+        // computed at render time. A value equal to a default that older versions
+        // stored (a client may round-trip it) counts as unset.
+        if row
+            .health_cmd
+            .as_deref()
+            .is_some_and(maurice_core::refs::is_legacy_default_health_cmd)
+        {
+            row.health_cmd = None;
+        }
 
         // Validate the workspace as it would be after the change.
         let mut core = loaded.core();
@@ -1407,11 +1413,7 @@ impl Services for ServicesSvc {
             env: env_vars.clone(),
             routes: existing.map(|e| e.routes.clone()).unwrap_or_default(),
         };
-        let mut core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
-        if defaulted {
-            row.health_cmd = maurice_core::refs::default_health_cmd(&core_svc);
-            core_svc.health_cmd = row.health_cmd.clone();
-        }
+        let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
         let core_env_model = match core.environments.iter_mut().find(|e| e.env == env) {
             Some(e) => e,
             None => {
