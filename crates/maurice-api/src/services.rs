@@ -2607,7 +2607,9 @@ impl Secrets for SecretsSvc {
         if ids.is_empty() {
             return Err(not_found("secret", &format!("{scope}/{}", req.name)));
         }
-        let users = secret_users(&loaded, &ids);
+        let podman = podman_secret_name(environment, req.name);
+        let mut users = secret_users(&loaded, &ids);
+        users.extend(template_secret_users(&loaded.core(), req.name, &podman));
         if !users.is_empty() {
             return Err(ConnectError::new(
                 ErrorCode::FailedPrecondition,
@@ -2618,7 +2620,6 @@ impl Secrets for SecretsSvc {
                 ),
             ));
         }
-        let podman = podman_secret_name(environment, req.name);
         let in_units = crate::secret_gc::secrets_in_units(&self.state, &loaded)
             .await
             .map_err(internal)?;
@@ -2660,6 +2661,53 @@ impl Secrets for SecretsSvc {
             ..Default::default()
         })
     }
+}
+
+/// Services whose templates use secret `name` as `${name}` where it is bound to
+/// `podman` (so a shadowed shared secret is not counted): in env values, in build args
+/// (refused there, yet still a use), and through variables whose values name it.
+pub(crate) fn template_secret_users(
+    core: &maurice_core::Workspace,
+    name: &str,
+    podman: &str,
+) -> Vec<String> {
+    let mut users = Vec::new();
+    for e in &core.environments {
+        if e.bindings.secrets.get(name).map(String::as_str) != Some(podman) {
+            continue;
+        }
+        for svc in e.services() {
+            let u = maurice_core::template::usage(&e.bindings, svc, name);
+            let via: Vec<&str> = e
+                .bindings
+                .variables
+                .iter()
+                .filter(|(v, value)| {
+                    let reaches = maurice_core::template::names_used(&e.bindings, value);
+                    let used = maurice_core::template::usage(&e.bindings, svc, v);
+                    reaches.contains(name) && (used.env || used.build)
+                })
+                .map(|(v, _)| v.as_str())
+                .collect();
+            let place = match (u.env, u.build) {
+                (true, true) => "env and build-arg templates",
+                (true, false) => "env templates",
+                (false, true) => "build-arg templates",
+                (false, false) => continue,
+            };
+            users.push(if via.is_empty() {
+                format!("service {}/{} ({place})", e.env, svc.name)
+            } else {
+                format!(
+                    "service {}/{} ({place}, through variable {})",
+                    e.env,
+                    svc.name,
+                    via.join(", ")
+                )
+            });
+        }
+    }
+    users
 }
 
 /// Services and projects that use any of these secret versions, for display.
@@ -3665,5 +3713,89 @@ mod tests {
         });
         let b: super::StoredBuild = serde_json::from_value(old).unwrap();
         assert!(b.commit.is_empty() && b.image_ref.is_empty() && !b.force);
+    }
+
+    /// A dev environment with these services and bindings, for template checks.
+    fn ws_with(
+        services: Vec<Service>,
+        variables: &[(&str, &str)],
+        secrets: &[(&str, &str)],
+    ) -> maurice_core::Workspace {
+        let mut bindings = maurice_core::Bindings::default();
+        for (k, v) in variables {
+            bindings.variables.insert(k.to_string(), v.to_string());
+        }
+        for (k, v) in secrets {
+            bindings.secrets.insert(k.to_string(), v.to_string());
+        }
+        maurice_core::Workspace {
+            name: "acme".into(),
+            unix_user: "mrk-acme".into(),
+            uid: 2001,
+            subuid_start: 200000,
+            subuid_len: 65536,
+            home: "/home/mrk-acme".into(),
+            cpu_slice: None,
+            port_block: maurice_core::PortBlock {
+                start: 20000,
+                size: 500,
+            },
+            environments: vec![maurice_core::Environment {
+                env: maurice_core::Env::Dev,
+                projects: vec![maurice_core::Project {
+                    name: "p".into(),
+                    git_repo: None,
+                    services,
+                }],
+                bindings,
+            }],
+        }
+    }
+
+    #[test]
+    fn secrets_used_by_templates_are_found() {
+        use maurice_core::{EnvValue, EnvVar};
+        let mut api = built("api");
+        api.source = Source::Image {
+            reference: "docker.io/library/alpine:3".into(),
+        };
+        api.env = vec![EnvVar {
+            key: "DATABASE_URL".into(),
+            value: EnvValue::Template("postgres://app:${pg_password}@db/app".into()),
+        }];
+        let mut worker = api.clone();
+        worker.name = "worker".into();
+        worker.env = vec![EnvVar {
+            key: "DSN".into(),
+            value: EnvValue::Template("${DSN_BASE}/jobs".into()),
+        }];
+        let mut web = built("web");
+        if let Source::Build { args, .. } = &mut web.source {
+            args.insert("TOKEN".into(), "${api_token}".into());
+        }
+        let idle = built("idle");
+        let ws = ws_with(
+            vec![api, worker, web, idle],
+            &[("DSN_BASE", "postgres://app:${pg_password}@db")],
+            &[
+                ("pg_password", "dev-pg_password"),
+                ("api_token", "ws-api_token"),
+            ],
+        );
+        let users = super::template_secret_users(&ws, "pg_password", "dev-pg_password");
+        assert_eq!(
+            users,
+            [
+                "service dev/api (env templates)",
+                "service dev/worker (env templates, through variable DSN_BASE)"
+            ]
+        );
+        assert_eq!(
+            super::template_secret_users(&ws, "api_token", "ws-api_token"),
+            ["service dev/web (build-arg templates)"]
+        );
+        // A shared secret that the environment's own one shadows is not in use.
+        assert!(super::template_secret_users(&ws, "pg_password", "ws-pg_password").is_empty());
+        assert!(super::template_secret_users(&ws, "unused", "dev-unused").is_empty());
     }
 }
