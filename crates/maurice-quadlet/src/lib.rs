@@ -628,6 +628,28 @@ mod tests {
     }
 
     #[test]
+    fn redis_default_check_renders_for_systemd() {
+        let ws = fixture();
+        let mut svc = pg(&ws).clone();
+        svc.source = Source::Image {
+            reference: "docker.io/valkey/valkey:8".into(),
+        };
+        svc.env = vec![EnvVar {
+            key: "VALKEY_PASSWORD".into(),
+            value: EnvValue::Secret("vk".into()),
+        }];
+        svc.health_cmd = maurice_core::refs::default_health_cmd(&svc);
+        let c = render(&svc);
+        assert!(
+            c.contains(
+                "HealthCmd=[ \"$$(REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" redis-cli ping)\" = PONG ]\n"
+            ),
+            "{c}"
+        );
+        assert!(!c.contains("Environment=REDISCLI_AUTH"));
+    }
+
+    #[test]
     fn health_check_can_be_disabled() {
         let ws = fixture();
         let mut svc = web(&ws).clone();

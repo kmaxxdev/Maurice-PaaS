@@ -344,7 +344,13 @@ pub fn default_health_cmd(svc: &Service) -> Option<String> {
         .iter()
         .any(|n| reference.contains(n))
     {
-        Some("redis-cli ping".into())
+        // `redis-cli ping` exits 0 on any reply, `NOAUTH` included: compare the reply.
+        // With a password variable the CLI authenticates from the container's own env
+        // (`REDISCLI_AUTH`), so the secret never reaches the unit.
+        Some(match REDIS_PASSWORDS.iter().find(|k| declared(k)) {
+            Some(k) => format!(r#"[ "$(REDISCLI_AUTH="${k}" redis-cli ping)" = PONG ]"#),
+            None => r#"[ "$(redis-cli ping)" = PONG ]"#.into(),
+        })
     } else {
         None
     }
@@ -690,7 +696,21 @@ mod tests {
             6379,
             vec![],
         );
-        assert_eq!(default_health_cmd(&df).as_deref(), Some("redis-cli ping"));
+        assert_eq!(
+            default_health_cmd(&df).as_deref(),
+            Some(r#"[ "$(redis-cli ping)" = PONG ]"#)
+        );
+        let df_auth = svc(
+            "cache",
+            "docker.dragonflydb.io/dragonflydb/dragonfly",
+            ServiceKind::Stateful,
+            6379,
+            vec![("DFLY_requirepass", sec("dev-df_password"))],
+        );
+        assert_eq!(
+            default_health_cmd(&df_auth).as_deref(),
+            Some(r#"[ "$(REDISCLI_AUTH="$DFLY_requirepass" redis-cli ping)" = PONG ]"#)
+        );
         let web = svc(
             "web",
             "docker.io/library/caddy:2",

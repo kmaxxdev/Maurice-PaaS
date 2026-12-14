@@ -118,7 +118,9 @@ Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `
 default for postgres / redis-like images, `none` = off; the PostgreSQL default is
 `pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}"` when the service sets
 `POSTGRES_USER` (literal or secret, read from the container's env at check time), else
-`pg_isready -U postgres`; defaults are computed when the unit is rendered, the service row
+`pg_isready -U postgres`; for Redis-compatible images it is `[ "$(redis-cli ping)" = PONG ]`,
+authenticating with `REDISCLI_AUTH="$REDIS_PASSWORD"` (or `VALKEY_PASSWORD`, `DFLY_requirepass`)
+from the container's env when the service sets one; defaults are computed when the unit is rendered, the service row
 stores only what the operator set, so improved defaults reach existing services on their next
 apply), `healthInterval`, `healthTimeout`,
 `healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
