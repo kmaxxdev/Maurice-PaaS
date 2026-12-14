@@ -6,6 +6,7 @@
 //! or executes what is decided here.
 
 pub mod model;
+pub mod refs;
 pub mod validate;
 
 pub use model::*;

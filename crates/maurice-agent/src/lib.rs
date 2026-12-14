@@ -72,6 +72,8 @@ pub trait Agent: Send + Sync {
     async fn stop_unit(&self, user: &UserRef, unit: &str) -> Result<()>;
     async fn restart_unit(&self, user: &UserRef, unit: &str) -> Result<()>;
     async fn unit_status(&self, user: &UserRef, unit: &str) -> Result<UnitStatus>;
+    /// Clear a unit's failed state and its start rate limit (`systemctl reset-failed`).
+    async fn reset_failed(&self, user: &UserRef, unit: &str) -> Result<()>;
 
     // --- podman secrets of that user; the value is passed on stdin, never on argv ---
     async fn set_secret(&self, user: &UserRef, name: &str, value: &[u8]) -> Result<()>;
@@ -95,6 +97,9 @@ pub trait Agent: Send + Sync {
         user: &UserRef,
         unit_stem: &str,
     ) -> Result<Option<ContainerStats>>;
+    /// Health of that container: `healthy`, `unhealthy` or `starting`; `None` when it
+    /// has no health check or nothing runs.
+    async fn container_health(&self, user: &UserRef, unit_stem: &str) -> Result<Option<String>>;
 
     // --- clone a repository and build an image, both as the workspace user ---
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult>;
@@ -243,6 +248,10 @@ pub enum Op {
         user: String,
         unit: String,
     },
+    ResetFailed {
+        user: String,
+        unit: String,
+    },
     /// The value is deliberately not recorded.
     SetSecret {
         user: String,
@@ -369,6 +378,13 @@ impl Agent for DryRunAgent {
             since_unix: None,
         })
     }
+    async fn reset_failed(&self, user: &UserRef, unit: &str) -> Result<()> {
+        self.record(Op::ResetFailed {
+            user: user.name.clone(),
+            unit: unit.into(),
+        });
+        Ok(())
+    }
     async fn set_secret(&self, user: &UserRef, name: &str, _value: &[u8]) -> Result<()> {
         self.record(Op::SetSecret {
             user: user.name.clone(),
@@ -392,6 +408,9 @@ impl Agent for DryRunAgent {
         _user: &UserRef,
         _unit_stem: &str,
     ) -> Result<Option<ContainerStats>> {
+        Ok(None)
+    }
+    async fn container_health(&self, _user: &UserRef, _unit_stem: &str) -> Result<Option<String>> {
         Ok(None)
     }
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult> {

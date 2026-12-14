@@ -111,7 +111,22 @@ pub fn service_from_proto(
         cpu: (svc.cpu > 0.0).then_some(svc.cpu as f32),
         memory_bytes: (svc.memory > 0).then_some(svc.memory as i64),
         isolated: svc.isolated,
-        health_cmd: None,
+        health_cmd: non_empty(&svc.health_cmd),
+        health_interval: non_empty(&svc.health_interval),
+        health_timeout: non_empty(&svc.health_timeout),
+        health_retries: match svc.health_retries {
+            0 => None,
+            n => Some(i32::try_from(n).map_err(|_| invalid("health retries out of range"))?),
+        },
+        health_start_period: non_empty(&svc.health_start_period),
+        command: string_array(&svc.command),
+        ulimits: string_array(
+            &svc.ulimits
+                .iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect::<Vec<_>>(),
+        ),
         created_at: OffsetDateTime::now_utc(),
     };
     let mut ports = Vec::new();
@@ -236,8 +251,40 @@ pub fn service_to_proto(
             String::new()
         },
         build_args: build_args_of(s).into_iter().collect(),
+        health_cmd: s.health_cmd.clone().unwrap_or_default(),
+        health_interval: s.health_interval.clone().unwrap_or_default(),
+        health_timeout: s.health_timeout.clone().unwrap_or_default(),
+        health_retries: s.health_retries.unwrap_or(0).max(0) as u32,
+        health_start_period: s.health_start_period.clone().unwrap_or_default(),
+        command: strings_of(&s.command),
+        ulimits: strings_of(&s.ulimits),
         ..Default::default()
     }
+}
+
+/// Trimmed text, `None` when blank.
+fn non_empty(v: &str) -> Option<String> {
+    let v = v.trim();
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+fn string_array(v: &[String]) -> serde_json::Value {
+    serde_json::Value::Array(
+        v.iter()
+            .map(|s| serde_json::Value::String(s.clone()))
+            .collect(),
+    )
+}
+
+/// A jsonb array of strings as stored; anything else reads as empty.
+fn strings_of(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Build args of a row as an ordered map.
@@ -328,6 +375,14 @@ pub fn service_to_core(
         },
         isolated: s.isolated,
         health_cmd: s.health_cmd.clone(),
+        health: maurice_core::HealthTiming {
+            interval: s.health_interval.clone(),
+            timeout: s.health_timeout.clone(),
+            retries: s.health_retries.map(|r| r.max(0) as u32),
+            start_period: s.health_start_period.clone(),
+        },
+        command: strings_of(&s.command),
+        ulimits: strings_of(&s.ulimits),
         routes: full
             .routes
             .iter()
@@ -429,5 +484,93 @@ pub fn workspace_to_core(
                 })
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full(svc: &Service) -> ServiceFull {
+        let id = Uuid::now_v7();
+        let (row, ports, env) =
+            service_from_proto(svc, id, Uuid::now_v7(), Uuid::now_v7(), &|_| None).unwrap();
+        ServiceFull {
+            project: maurice_db::ProjectRow {
+                id: row.project_id,
+                workspace_id: Uuid::now_v7(),
+                name: "p".into(),
+                git_repo: None,
+                git_ref: "main".into(),
+                git_key_secret_id: None,
+            },
+            service: row,
+            environment: "dev".into(),
+            ports,
+            env,
+            routes: vec![],
+        }
+    }
+
+    #[test]
+    fn runtime_options_round_trip() {
+        let svc = Service {
+            name: "cache".into(),
+            kind: ServiceKind::SERVICE_KIND_STATEFUL.into(),
+            source: Some(oneof::service::Source::ImageRef(
+                "docker.dragonflydb.io/dragonflydb/dragonfly".into(),
+            )),
+            health_cmd: " redis-cli ping ".into(),
+            health_interval: "5s".into(),
+            health_timeout: "".into(),
+            health_retries: 4,
+            health_start_period: "30s".into(),
+            command: vec!["--logtostderr".into(), "--cache_mode=true".into()],
+            ulimits: vec!["memlock=-1:-1".into(), " ".into()],
+            ..Default::default()
+        };
+        let f = full(&svc);
+        assert_eq!(f.service.health_cmd.as_deref(), Some("redis-cli ping"));
+        assert_eq!(f.service.health_timeout, None, "blank is unset");
+        let core = service_to_core(&f, &|_| None);
+        assert_eq!(core.health.interval.as_deref(), Some("5s"));
+        assert_eq!(core.health.retries, Some(4));
+        assert_eq!(core.health.start_period.as_deref(), Some("30s"));
+        assert_eq!(core.command, ["--logtostderr", "--cache_mode=true"]);
+        assert_eq!(core.ulimits, ["memlock=-1:-1"]);
+        let back = service_to_proto(&f, &|_| None);
+        assert_eq!(back.health_cmd, "redis-cli ping");
+        assert_eq!(back.health_retries, 4);
+        assert_eq!(back.health_timeout, "");
+        assert_eq!(back.command, svc.command);
+        assert_eq!(back.ulimits, ["memlock=-1:-1"]);
+    }
+
+    #[test]
+    fn rows_from_before_the_migration_still_load() {
+        // A plan stored before 0003 has no runtime fields in its ServiceRow.
+        let mut v = serde_json::to_value(
+            full(&Service {
+                name: "web".into(),
+                kind: ServiceKind::SERVICE_KIND_STATELESS.into(),
+                source: Some(oneof::service::Source::ImageRef("nginx".into())),
+                ..Default::default()
+            })
+            .service,
+        )
+        .unwrap();
+        for k in [
+            "health_interval",
+            "health_timeout",
+            "health_retries",
+            "health_start_period",
+            "command",
+            "ulimits",
+        ] {
+            v.as_object_mut().unwrap().remove(k);
+        }
+        let row: ServiceRow = serde_json::from_value(v).unwrap();
+        assert_eq!(row.command, serde_json::json!([]));
+        assert_eq!(row.health_retries, None);
     }
 }

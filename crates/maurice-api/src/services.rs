@@ -112,7 +112,8 @@ pub enum PlanPayload {
         environment: String,
         project_id: Uuid,
         project_name: String,
-        service: maurice_db::ServiceRow,
+        // Boxed: the row dwarfs the other variants; serde reads it the same.
+        service: Box<maurice_db::ServiceRow>,
         ports: Vec<maurice_db::PortRow>,
         env: Vec<maurice_db::EnvVarRow>,
         units: Vec<UnitText>,
@@ -528,40 +529,102 @@ fn render_units(
     Ok(units)
 }
 
-/// `{{svc.host}}`, `{{svc.port}}`, and `{{svc.url}}` for well-known images, resolved
-/// inside one environment.
-fn resolve_ref(ws: &maurice_core::Workspace, env: CoreEnv, r: &str) -> Option<String> {
-    let (svc_name, field) = maurice_core::validate::parse_ref(r)?;
-    let svc = ws
-        .environment(env)?
-        .services()
-        .find(|s| s.name == svc_name)?;
-    let port = svc.ports.first().map(|p| p.container_port);
-    match field {
-        "host" => Some(svc.name.clone()),
-        "port" => port.map(|p| p.to_string()),
-        "url" => {
-            let image = match &svc.source {
-                maurice_core::Source::Image { reference } => reference.as_str(),
-                _ => "",
+/// A reference inside one environment, as written into a unit: plain text, or the name
+/// of the podman secret that carries a credential-bearing value (see
+/// [`maurice_core::refs`] and [`sync_ref_secrets`]).
+fn resolve_ref(
+    ws: &maurice_core::Workspace,
+    env: CoreEnv,
+    r: &str,
+) -> Option<maurice_core::refs::RefValue> {
+    maurice_core::refs::resolve_for_unit(ws, env, r)
+}
+
+/// Create or replace the podman secrets behind the credential-bearing references of
+/// the given services (`ref-<env>-<service>-<field>`). The values are composed here,
+/// from the decrypted workspace secrets, and go to podman on stdin: they are never
+/// stored, rendered into a unit or shown in a plan. Returns the secret names written.
+pub(crate) async fn sync_ref_secrets(
+    state: &State,
+    loaded: &Loaded,
+    targets: &[(CoreEnv, String)],
+) -> anyhow::Result<Vec<String>> {
+    let core = loaded.core();
+    let mut written = Vec::new();
+    // Podman name → plaintext, read lazily.
+    let mut cache: HashMap<String, Option<String>> = HashMap::new();
+    for (env, svc_name) in targets {
+        let Some(svc) = core
+            .environment(*env)
+            .and_then(|e| e.services().find(|s| &s.name == svc_name))
+        else {
+            continue;
+        };
+        for e in &svc.env {
+            let maurice_core::EnvValue::Ref(r) = &e.value else {
+                continue;
             };
-            if image.contains("postgres") {
-                Some(format!(
-                    "postgres://postgres@{}:{}/postgres",
-                    svc.name,
-                    port.unwrap_or(5432)
-                ))
-            } else if image.contains("dragonfly")
-                || image.contains("valkey")
-                || image.contains("redis")
-            {
-                Some(format!("redis://{}:{}", svc.name, port.unwrap_or(6379)))
-            } else {
-                port.map(|p| format!("http://{}:{p}", svc.name))
+            let Some(resolved) = maurice_core::refs::resolve(&core, *env, r) else {
+                continue;
+            };
+            if resolved.plain().is_some() {
+                continue;
             }
+            let Some((target, field)) = maurice_core::validate::parse_ref(r) else {
+                continue;
+            };
+            let name = maurice_core::refs::ref_secret_name(*env, target, field);
+            if written.contains(&name) {
+                continue;
+            }
+            for podman in resolved.secret_names() {
+                if !cache.contains_key(podman) {
+                    let v = read_secret_by_podman_name(state, loaded, podman).await?;
+                    cache.insert(podman.to_string(), v);
+                }
+            }
+            let value = resolved
+                .compose(&|n| cache.get(n).cloned().flatten())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{env}/{svc_name} env {}: a secret behind {r} is not set",
+                        e.key
+                    )
+                })?;
+            maurice_agent::host::validate_secret_name(&name)
+                .map_err(|_| anyhow::anyhow!("{r}: secret name {name} is too long"))?;
+            state
+                .agent
+                .set_secret(&loaded.user, &name, value.as_bytes())
+                .await?;
+            written.push(name);
         }
-        _ => None,
     }
+    Ok(written)
+}
+
+/// Latest value of the workspace secret that podman knows as `podman_name`.
+async fn read_secret_by_podman_name(
+    state: &State,
+    loaded: &Loaded,
+    podman_name: &str,
+) -> anyhow::Result<Option<String>> {
+    let env_name = |id: Option<Uuid>| id.and_then(|id| loaded.environment_name(id));
+    let Some(id) = loaded
+        .secret_ids
+        .iter()
+        .find(|((env_id, name), _)| podman_secret_name(env_name(*env_id), name) == podman_name)
+        .map(|(_, id)| *id)
+    else {
+        return Ok(None);
+    };
+    let Some(row) = state.store.get_secret(id).await? else {
+        return Ok(None);
+    };
+    let plain = state.master_key.open(&row.encrypted_value)?;
+    Ok(Some(String::from_utf8(plain).map_err(|_| {
+        anyhow::anyhow!("secret {podman_name} is not UTF-8 text")
+    })?))
 }
 
 /// Image a service runs: its reference, or a placeholder tag for build sources that
@@ -990,7 +1053,22 @@ impl Services for ServicesSvc {
             .latest_deployment(t.full.service.id)
             .await
             .map_err(internal)?;
+        // Only worth a podman call when something runs; a failing read is not fatal.
+        let health = if st.active_state == "active" || st.active_state == "activating" {
+            self.state
+                .agent
+                .container_health(&loaded.user, &t.stem)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::debug!(error = %e, "container health");
+                    None
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         Response::ok(ServiceStatus {
+            health,
             service_id: t.full.service.id.to_string(),
             active_state: st.active_state,
             sub_state: st.sub_state,
@@ -1291,8 +1369,8 @@ impl Services for ServicesSvc {
         .map_err(|e| invalid(e.to_string()))?;
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
-            row.health_cmd = e.service.health_cmd.clone();
         }
+        // No health command given: the default for well-known images, as before.
         if row.health_cmd.is_none() {
             row.health_cmd = default_health_cmd(row.image_ref.as_deref());
         }
@@ -1476,7 +1554,7 @@ impl Services for ServicesSvc {
             environment: env_name,
             project_id,
             project_name,
-            service: row,
+            service: Box::new(row),
             ports,
             env: env_vars,
             units,
@@ -1928,6 +2006,18 @@ impl Secrets for SecretsSvc {
             .insert_secret_version(wid, environment_id, req.name, &sealed)
             .await
             .map_err(internal)?;
+        // References composed from this secret (`{{postgres.url}}`) follow the new value;
+        // like the secret itself, containers see it on their next restart.
+        if let Ok(loaded) = load(&self.state, wid).await {
+            let targets: Vec<(CoreEnv, String)> = loaded
+                .services
+                .iter()
+                .filter_map(|s| Some((CoreEnv::parse(&s.environment)?, s.service.name.clone())))
+                .collect();
+            if let Err(e) = sync_ref_secrets(&self.state, &loaded, &targets).await {
+                tracing::warn!(error = %e, "refreshing reference secrets");
+            }
+        }
         auth::audit(
             &self.state,
             Some(&p),
@@ -2140,7 +2230,7 @@ async fn execute(
                         .await?
                 }
             };
-            let mut service = service;
+            let mut service = *service;
             service.project_id = project.id;
             service.environment_id = environment_id;
             events.push(event(
@@ -2166,6 +2256,22 @@ async fn execute(
                 events.push(event(i + 1, DONE, u.file_name.clone()));
             }
             state.agent.daemon_reload(&user).await?;
+            // Credential-bearing references live in podman secrets of their own; they
+            // must exist before the container (re)starts.
+            {
+                let loaded = load(state, workspace_id)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                let names =
+                    sync_ref_secrets(state, &loaded, &[(env_kind, service.name.clone())]).await?;
+                if !names.is_empty() {
+                    events.push(event(
+                        0,
+                        STARTED,
+                        format!("reference secrets: {}", names.join(", ")),
+                    ));
+                }
+            }
             if let Some(unit) = running_unit {
                 let i = units.len() + 1;
                 events.push(event(i, STARTED, format!("restarting {unit}")));
@@ -2258,6 +2364,7 @@ async fn execute(
             }
             // Re-render the container unit with the image to run and mark it enabled, so it
             // comes back after a reboot. Units of never-deployed services carry no [Install].
+            let settle;
             {
                 let loaded = load(state, workspace_id)
                     .await
@@ -2280,6 +2387,18 @@ async fn execute(
                     .unwrap_or_else(|| maurice_quadlet::image_version(&image));
                 let units = render_units(&core, env, svc, &image, &version, true)
                     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                settle = crate::settle::SettleConfig::for_health(match svc.health_cmd.as_deref() {
+                    None | Some(maurice_core::HEALTH_CMD_NONE) => None,
+                    Some(_) => Some(svc.health.worst_case_secs()),
+                });
+                let names = sync_ref_secrets(state, &loaded, &[(env, svc.name.clone())]).await?;
+                if !names.is_empty() {
+                    events.push(event(
+                        idx,
+                        STARTED,
+                        format!("reference secrets: {}", names.join(", ")),
+                    ));
+                }
                 for u in &units {
                     events.push(event(idx, STARTED, format!("writing {}", u.file_name)));
                     state
@@ -2311,14 +2430,12 @@ async fn execute(
                 STARTED,
                 format!("starting {unit} (waits for healthy)"),
             ));
-            let before = state.agent.unit_status(&user, &unit).await?;
-            let result = if before.active_state == "active" {
-                state.agent.restart_unit(&user, &unit).await
-            } else {
-                state.agent.start_unit(&user, &unit).await
-            };
-            let after = state.agent.unit_status(&user, &unit).await?;
-            let ok = result.is_ok() && after.active_state == "active";
+            // Judge the deployment by the state systemd settles in, not by the start job
+            // alone: a unit that was failed or auto-restarting can fail its job and come
+            // up moments later (see `settle`).
+            let outcome =
+                crate::settle::start_and_settle(&*state.agent, &user, &unit, settle).await;
+            let ok = outcome.as_ref().is_ok_and(|o| o.healthy);
             state
                 .store
                 .insert_deployment(&DeploymentRow {
@@ -2332,12 +2449,33 @@ async fn execute(
                     finished_at: Some(OffsetDateTime::now_utc()),
                 })
                 .await?;
-            result?;
+            let outcome = outcome?;
+            let after = &outcome.status;
+            if let Some(err) = &outcome.job_error {
+                events.push(event(
+                    idx,
+                    STARTED,
+                    format!(
+                        "{} job failed ({err}); judged by the settled state",
+                        if outcome.restarted {
+                            "restart"
+                        } else {
+                            "start"
+                        }
+                    ),
+                ));
+            }
             anyhow::ensure!(
                 ok,
-                "{unit} is {} ({}) after start",
+                "{unit} is {} ({}) after waiting {}s{}",
                 after.active_state,
-                after.sub_state
+                after.sub_state,
+                settle.timeout.as_secs(),
+                outcome
+                    .job_error
+                    .as_deref()
+                    .map(|e| format!("; {e}"))
+                    .unwrap_or_default()
             );
             events.push(event(
                 idx,

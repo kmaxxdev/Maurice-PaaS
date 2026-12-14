@@ -183,6 +183,10 @@ pub fn validate_workspace(ws: &Workspace) -> Vec<Finding> {
         }
     }
 
+    for (_, s) in ws.services() {
+        validate_runtime(s, &mut findings);
+    }
+
     // Stateful services without a volume lose their data on every restart.
     for (_, s) in ws.services() {
         if s.kind == crate::ServiceKind::Stateful && s.volumes.is_empty() {
@@ -246,6 +250,16 @@ fn validate_environment(ws: &Workspace, env: &Environment, findings: &mut Vec<Fi
             }
             if let EnvValue::Ref(r) = &e.value {
                 match parse_ref(r) {
+                    Some((_, field)) if !crate::refs::FIELDS.contains(&field) => {
+                        findings.push(Finding::error(
+                            "env.unknown_field",
+                            format!("env:{}/{}", s.name, e.key),
+                            format!(
+                                "reference '{r}' asks for '{field}'; one of {}",
+                                crate::refs::FIELDS.join(", ")
+                            ),
+                        ))
+                    }
                     Some((target, _field)) if names.contains(target) => {}
                     Some((target, _)) => findings.push(Finding::error(
                         "env.unresolved_ref",
@@ -264,6 +278,161 @@ fn validate_environment(ws: &Workspace, env: &Environment, findings: &mut Vec<Fi
             }
         }
     }
+}
+
+/// Health check, command and ulimits: everything that lands verbatim in the unit.
+fn validate_runtime(s: &crate::Service, findings: &mut Vec<Finding>) {
+    let target = format!("service:{}", s.name);
+    // A line break would end the directive and let a value write its own unit lines.
+    let has_control = |v: &str| v.chars().any(char::is_control);
+
+    match s.health_cmd.as_deref() {
+        Some(cmd) if cmd.trim().is_empty() || has_control(cmd) => {
+            findings.push(Finding::error(
+                "health.invalid_cmd",
+                target.clone(),
+                "health command must be one non-empty line",
+            ));
+        }
+        None | Some(crate::HEALTH_CMD_NONE) if !s.health.is_empty() => {
+            findings.push(Finding::error(
+                "health.timing_without_cmd",
+                target.clone(),
+                "health interval, timeout, retries and start period need a health command",
+            ));
+        }
+        _ => {}
+    }
+    for (what, v) in [
+        ("interval", &s.health.interval),
+        ("timeout", &s.health.timeout),
+        ("start period", &s.health.start_period),
+    ] {
+        if let Some(v) = v
+            && parse_duration_secs(v).is_none()
+        {
+            findings.push(Finding::error(
+                "health.invalid_duration",
+                target.clone(),
+                format!("health {what} '{v}' is not a duration like 30s, 1m30s or 500ms"),
+            ));
+        }
+    }
+    if s.health.interval.as_deref().and_then(parse_duration_secs) == Some(0.0) {
+        findings.push(Finding::error(
+            "health.invalid_duration",
+            target.clone(),
+            "health interval must be longer than zero",
+        ));
+    }
+    if s.health.retries == Some(0) {
+        findings.push(Finding::error(
+            "health.invalid_retries",
+            target.clone(),
+            "health retries must be at least 1",
+        ));
+    }
+
+    if s.command.iter().any(|a| has_control(a)) {
+        findings.push(Finding::error(
+            "command.invalid",
+            target.clone(),
+            "command arguments must not contain line breaks or control characters",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+    for u in &s.ulimits {
+        match parse_ulimit(u) {
+            Ok(name) => {
+                if !seen.insert(name) {
+                    findings.push(Finding::error(
+                        "ulimit.duplicate",
+                        target.clone(),
+                        format!("ulimit '{name}' is set twice"),
+                    ));
+                }
+            }
+            Err(msg) => findings.push(Finding::error("ulimit.invalid", target.clone(), msg)),
+        }
+    }
+}
+
+/// Limits `podman run --ulimit` accepts.
+pub const ULIMIT_NAMES: [&str; 15] = [
+    "core",
+    "cpu",
+    "data",
+    "fsize",
+    "locks",
+    "memlock",
+    "msgqueue",
+    "nice",
+    "nofile",
+    "nproc",
+    "rss",
+    "rtprio",
+    "rttime",
+    "sigpending",
+    "stack",
+];
+
+/// Check `name=soft[:hard]` (`-1` = unlimited) and return the limit name.
+pub fn parse_ulimit(u: &str) -> Result<&str, String> {
+    let bad = || format!("ulimit '{u}' must look like name=soft[:hard], e.g. memlock=-1:-1");
+    let (name, values) = u.split_once('=').ok_or_else(bad)?;
+    if !ULIMIT_NAMES.contains(&name) {
+        return Err(format!(
+            "unknown ulimit '{name}'; one of {}",
+            ULIMIT_NAMES.join(", ")
+        ));
+    }
+    let (soft, hard) = match values.split_once(':') {
+        Some((s, h)) => (s, Some(h)),
+        None => (values, None),
+    };
+    let num = |v: &str| v.parse::<i64>().ok().filter(|n| *n >= -1);
+    let soft = num(soft).ok_or_else(bad)?;
+    if let Some(h) = hard {
+        let hard = num(h).ok_or_else(bad)?;
+        // -1 is unlimited: a finite soft limit under an unlimited hard one is fine.
+        if hard != -1 && (soft == -1 || soft > hard) {
+            return Err(format!("ulimit '{u}': soft limit is above the hard limit"));
+        }
+    }
+    Ok(name)
+}
+
+/// Seconds in a Podman (Go) duration: `30s`, `1m30s`, `500ms`, `2h`. Bare numbers are
+/// refused because Podman would read them as nanoseconds.
+pub fn parse_duration_secs(s: &str) -> Option<f64> {
+    if s.is_empty() || s.len() > 32 {
+        return None;
+    }
+    let mut total = 0.0;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let num_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        let n: f64 = rest[..num_len].parse().ok()?;
+        rest = &rest[num_len..];
+        let unit_len = rest
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(rest.len());
+        let factor = match &rest[..unit_len] {
+            "h" => 3600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            "ms" => 1e-3,
+            "us" | "µs" => 1e-6,
+            "ns" => 1e-9,
+            _ => return None,
+        };
+        total += n * factor;
+        rest = &rest[unit_len..];
+    }
+    Some(total)
 }
 
 pub fn has_errors(findings: &[Finding]) -> bool {
@@ -324,8 +493,99 @@ mod tests {
             resources: Resources::default(),
             isolated: false,
             health_cmd: None,
+            health: HealthTiming::default(),
+            command: vec![],
+            ulimits: vec![],
             routes: vec![],
         }
+    }
+
+    fn codes(f: &[Finding]) -> Vec<&'static str> {
+        f.iter().map(|x| x.code).collect()
+    }
+
+    #[test]
+    fn health_check_settings() {
+        let mut web = svc("web");
+        web.health_cmd = Some("curl -f http://localhost:3000/health".into());
+        web.health = HealthTiming {
+            interval: Some("5s".into()),
+            timeout: Some("2s".into()),
+            retries: Some(5),
+            start_period: Some("1m30s".into()),
+        };
+        assert!(validate_workspace(&ws(vec![web.clone()])).is_empty());
+
+        let mut bad = web.clone();
+        bad.health.interval = Some("10".into());
+        bad.health.retries = Some(0);
+        let f = validate_workspace(&ws(vec![bad]));
+        assert!(codes(&f).contains(&"health.invalid_duration"), "{f:?}");
+        assert!(codes(&f).contains(&"health.invalid_retries"), "{f:?}");
+
+        let mut injected = web.clone();
+        injected.health_cmd = Some("true\nExecStartPre=/bin/evil".into());
+        assert_eq!(
+            codes(&validate_workspace(&ws(vec![injected]))),
+            vec!["health.invalid_cmd"]
+        );
+
+        let mut orphan = web.clone();
+        orphan.health_cmd = None;
+        assert_eq!(
+            codes(&validate_workspace(&ws(vec![orphan]))),
+            vec!["health.timing_without_cmd"]
+        );
+        let mut disabled = web;
+        disabled.health_cmd = Some(HEALTH_CMD_NONE.into());
+        disabled.health = HealthTiming::default();
+        assert!(validate_workspace(&ws(vec![disabled])).is_empty());
+    }
+
+    #[test]
+    fn command_and_ulimits() {
+        let mut df = svc("dragonfly");
+        df.command = vec!["--logtostderr".into(), "--cache_mode=true".into()];
+        df.ulimits = vec!["memlock=-1:-1".into(), "nofile=65536:65536".into()];
+        assert!(validate_workspace(&ws(vec![df.clone()])).is_empty());
+
+        df.ulimits = vec![
+            "memlock=-1".into(),
+            "memlock=1:2".into(),
+            "nofile=10:5".into(),
+            "files=1".into(),
+            "nproc".into(),
+        ];
+        df.command = vec!["a\nb".into()];
+        let f = validate_workspace(&ws(vec![df]));
+        let c = codes(&f);
+        assert_eq!(
+            c.iter().filter(|c| **c == "ulimit.invalid").count(),
+            3,
+            "{f:?}"
+        );
+        assert!(c.contains(&"ulimit.duplicate"));
+        assert!(c.contains(&"command.invalid"));
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration_secs("30s"), Some(30.0));
+        assert_eq!(parse_duration_secs("1m30s"), Some(90.0));
+        assert_eq!(parse_duration_secs("500ms"), Some(0.5));
+        assert_eq!(parse_duration_secs("2h"), Some(7200.0));
+        assert_eq!(parse_duration_secs("30"), None);
+        assert_eq!(parse_duration_secs("s"), None);
+        assert_eq!(parse_duration_secs(""), None);
+        assert_eq!(parse_duration_secs("10 s"), None);
+        let t = HealthTiming {
+            interval: Some("5s".into()),
+            timeout: Some("2s".into()),
+            retries: Some(3),
+            start_period: Some("1m".into()),
+        };
+        assert_eq!(t.worst_case_secs(), 60 + 4 * 7);
+        assert_eq!(HealthTiming::default().worst_case_secs(), 15 + 4 * 40);
     }
 
     fn ws(services: Vec<Service>) -> Workspace {

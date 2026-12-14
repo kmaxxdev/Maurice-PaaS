@@ -211,7 +211,9 @@ async fn apply_workspace(
                 service: svc,
                 image: &image,
                 version: "dev",
-                resolve_ref: &|r| resolve_ref(environment, r),
+                resolve_ref: &|r| {
+                    resolve_ref(environment, r).map(maurice_core::refs::RefValue::Plain)
+                },
                 enabled: true,
             })?;
             agent
@@ -313,6 +315,9 @@ async fn selftest(
                         resources: maurice_core::Resources::default(),
                         isolated: false,
                         health_cmd: Some("pg_isready -U postgres".into()),
+                        health: Default::default(),
+                        command: vec![],
+                        ulimits: vec![],
                         routes: vec![],
                     }],
                 }],

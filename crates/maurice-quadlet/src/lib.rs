@@ -13,7 +13,11 @@
 //! - secrets are referenced by name, never inlined
 //! - volumes always carry `:Z` so the unit works unchanged on an SELinux host
 
-use maurice_core::{Env, EnvValue, Published, Service, ServiceKind, Source, Workspace};
+use maurice_core::refs::RefValue;
+use maurice_core::{
+    Env, EnvValue, HEALTH_CMD_NONE, HealthTiming, Published, Service, ServiceKind, Source,
+    Workspace,
+};
 use std::fmt::Write as _;
 
 /// A rendered unit: where it goes relative to the quadlet directory and its content.
@@ -33,8 +37,9 @@ pub struct RenderInput<'a> {
     pub image: &'a str,
     /// Short version tag that makes the container name unique: git sha or digest prefix.
     pub version: &'a str,
-    /// Resolver for `{{service.field}}` references. Returns `None` when unknown.
-    pub resolve_ref: &'a dyn Fn(&str) -> Option<String>,
+    /// Resolver for `{{service.field}}` references. Returns `None` when unknown;
+    /// credential-bearing values come back as the name of the Podman secret carrying them.
+    pub resolve_ref: &'a dyn Fn(&str) -> Option<RefValue>,
     /// Start at boot. False until the service has been deployed once, so a defined
     /// but never started service does not come up after a reboot.
     pub enabled: bool,
@@ -154,11 +159,17 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
                 let _ = writeln!(out, "Environment={}={}", e.key, quote_env(v));
             }
             EnvValue::Ref(r) => {
-                let v = (input.resolve_ref)(r).ok_or_else(|| RenderError::UnresolvedRef {
+                match (input.resolve_ref)(r).ok_or_else(|| RenderError::UnresolvedRef {
                     key: e.key.clone(),
                     reference: r.clone(),
-                })?;
-                let _ = writeln!(out, "Environment={}={}", e.key, quote_env(&v));
+                })? {
+                    RefValue::Plain(v) => {
+                        let _ = writeln!(out, "Environment={}={}", e.key, quote_env(&v));
+                    }
+                    RefValue::Secret(name) => {
+                        let _ = writeln!(out, "Secret={name},type=env,target={}", e.key);
+                    }
+                }
             }
             EnvValue::Secret(name) => {
                 let _ = writeln!(out, "Secret={name},type=env,target={}", e.key);
@@ -179,12 +190,47 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         let _ = writeln!(out, "Volume={source}:{}:{opts}", v.target);
     }
 
-    if let Some(cmd) = &svc.health_cmd {
-        let _ = writeln!(out, "HealthCmd={cmd}");
-        let _ = writeln!(out, "HealthInterval=10s");
-        let _ = writeln!(out, "HealthStartPeriod=15s");
-        let _ = writeln!(out, "HealthOnFailure=kill");
-        let _ = writeln!(out, "Notify=healthy");
+    for u in &svc.ulimits {
+        let _ = writeln!(out, "Ulimit={u}");
+    }
+
+    let health = svc.health_cmd.as_deref();
+    match health {
+        Some(HEALTH_CMD_NONE) => {
+            let _ = writeln!(out, "HealthCmd={HEALTH_CMD_NONE}");
+        }
+        Some(cmd) => {
+            let h = &svc.health;
+            let _ = writeln!(out, "HealthCmd={}", escape_exec(cmd));
+            let _ = writeln!(
+                out,
+                "HealthInterval={}",
+                h.interval
+                    .as_deref()
+                    .unwrap_or(HealthTiming::DEFAULT_INTERVAL)
+            );
+            if let Some(t) = &h.timeout {
+                let _ = writeln!(out, "HealthTimeout={t}");
+            }
+            if let Some(r) = h.retries {
+                let _ = writeln!(out, "HealthRetries={r}");
+            }
+            let _ = writeln!(
+                out,
+                "HealthStartPeriod={}",
+                h.start_period
+                    .as_deref()
+                    .unwrap_or(HealthTiming::DEFAULT_START_PERIOD)
+            );
+            let _ = writeln!(out, "HealthOnFailure=kill");
+            let _ = writeln!(out, "Notify=healthy");
+        }
+        None => {}
+    }
+
+    if !svc.command.is_empty() {
+        let args: Vec<String> = svc.command.iter().map(|a| quote_exec_arg(a)).collect();
+        let _ = writeln!(out, "Exec={}", args.join(" "));
     }
 
     if env == Env::Prod {
@@ -195,6 +241,9 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
     let _ = writeln!(out, "[Service]");
     let _ = writeln!(out, "Restart=on-failure");
     let _ = writeln!(out, "TimeoutStopSec=30");
+    if let Some(secs) = start_timeout_secs(svc) {
+        let _ = writeln!(out, "TimeoutStartSec={secs}");
+    }
     if let Some(cpu) = svc.resources.cpu {
         let _ = writeln!(out, "CPUQuota={}%", (cpu * 100.0).round() as u32);
     }
@@ -238,6 +287,46 @@ fn quote_env(v: &str) -> String {
         format!("\"{escaped}\"")
     } else {
         v.to_string()
+    }
+}
+
+/// With `Notify=healthy` the start job lasts until the first passing check, so a long
+/// start period needs more than systemd's default 90 s. Only an explicit start period
+/// changes the unit; the defaults fit.
+fn start_timeout_secs(svc: &Service) -> Option<u64> {
+    match svc.health_cmd.as_deref() {
+        None | Some(HEALTH_CMD_NONE) => return None,
+        Some(_) => {}
+    }
+    let secs = |v: &Option<String>| {
+        v.as_deref()
+            .and_then(maurice_core::validate::parse_duration_secs)
+            .map(|s| s.ceil() as u64)
+    };
+    let start = secs(&svc.health.start_period)?;
+    let interval = secs(&svc.health.interval).unwrap_or(10);
+    let needed = start + 2 * interval + 30;
+    (needed > 90).then_some(needed)
+}
+
+/// Quadlet copies `Exec=` and `HealthCmd=` into `ExecStart=` without escaping, where
+/// systemd would expand `%` specifiers and `$VAR`; double them so they reach the
+/// container as written.
+fn escape_exec(v: &str) -> String {
+    v.replace('%', "%%").replace('$', "$$")
+}
+
+/// One `Exec=` argument: escaped for systemd, double-quoted when it has spaces or quotes
+/// (Quadlet splits `Exec=` like a shell word list).
+fn quote_exec_arg(v: &str) -> String {
+    let v = escape_exec(v);
+    if v.is_empty()
+        || v.chars()
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+    {
+        format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        v
     }
 }
 
@@ -321,6 +410,9 @@ mod tests {
             },
             isolated: false,
             health_cmd: Some("curl -f http://localhost:3000/health".into()),
+            health: HealthTiming::default(),
+            command: vec![],
+            ulimits: vec![],
             routes: vec![],
         };
         let pg = Service {
@@ -345,6 +437,9 @@ mod tests {
             resources: Resources::default(),
             isolated: false,
             health_cmd: None,
+            health: HealthTiming::default(),
+            command: vec![],
+            ulimits: vec![],
             routes: vec![],
         };
         Workspace {
@@ -378,11 +473,105 @@ mod tests {
         &ws.environments[0].projects[0].services[1]
     }
 
-    fn resolver(r: &str) -> Option<String> {
+    fn resolver(r: &str) -> Option<RefValue> {
         match r {
-            "{{postgres.url}}" => Some("postgres://app@postgres:5432/shop".into()),
+            "{{postgres.url}}" => Some(RefValue::Plain("postgres://app@postgres:5432/shop".into())),
+            "{{postgres.password}}" => Some(RefValue::Secret("ref-prod-postgres-password".into())),
             _ => None,
         }
+    }
+
+    fn render(svc: &Service) -> String {
+        let ws = fixture();
+        render_container(&RenderInput {
+            workspace: &ws,
+            env: Env::Prod,
+            service: svc,
+            image: "img",
+            version: "v1",
+            resolve_ref: &resolver,
+            enabled: true,
+        })
+        .unwrap()
+        .content
+    }
+
+    #[test]
+    fn default_health_timing_is_unchanged() {
+        let ws = fixture();
+        let c = render(web(&ws));
+        assert!(c.contains("HealthCmd=curl -f http://localhost:3000/health\n"));
+        assert!(c.contains("HealthInterval=10s\n"));
+        assert!(c.contains("HealthStartPeriod=15s\n"));
+        assert!(!c.contains("HealthTimeout="));
+        assert!(!c.contains("HealthRetries="));
+        assert!(!c.contains("TimeoutStartSec="));
+        assert!(!c.contains("Exec="));
+        assert!(!c.contains("Ulimit="));
+    }
+
+    #[test]
+    fn health_timing_command_and_ulimits() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.health_cmd =
+            Some("wget -qO- http://localhost:3000/health || exit 1; echo $HOSTNAME 100%".into());
+        svc.health = HealthTiming {
+            interval: Some("5s".into()),
+            timeout: Some("3s".into()),
+            retries: Some(4),
+            start_period: Some("2m".into()),
+        };
+        svc.command = vec![
+            "dragonfly".into(),
+            "--logtostderr".into(),
+            "--cluster_mode=emulated".into(),
+            "--motd=hello world".into(),
+            "a\"b".into(),
+            "".into(),
+        ];
+        svc.ulimits = vec!["memlock=-1:-1".into(), "nofile=65536:65536".into()];
+        let c = render(&svc);
+        assert!(c.contains(
+            "HealthCmd=wget -qO- http://localhost:3000/health || exit 1; echo $$HOSTNAME 100%%\n"
+        ));
+        assert!(c.contains("HealthInterval=5s\n"));
+        assert!(c.contains("HealthTimeout=3s\n"));
+        assert!(c.contains("HealthRetries=4\n"));
+        assert!(c.contains("HealthStartPeriod=2m\n"));
+        assert!(c.contains("Notify=healthy"));
+        assert!(
+            c.contains("TimeoutStartSec=160\n"),
+            "120 s start period + 2 intervals + 30 s"
+        );
+        assert!(c.contains(
+            "Exec=dragonfly --logtostderr --cluster_mode=emulated \"--motd=hello world\" \"a\\\"b\" \"\"\n"
+        ));
+        assert!(c.contains("Ulimit=memlock=-1:-1\nUlimit=nofile=65536:65536\n"));
+    }
+
+    #[test]
+    fn health_check_can_be_disabled() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.health_cmd = Some(HEALTH_CMD_NONE.into());
+        let c = render(&svc);
+        assert!(c.contains("HealthCmd=none\n"));
+        assert!(!c.contains("Notify=healthy"));
+        assert!(!c.contains("HealthInterval"));
+    }
+
+    #[test]
+    fn credential_refs_become_secrets() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.env.push(EnvVar {
+            key: "PGPASSWORD".into(),
+            value: EnvValue::Ref("{{postgres.password}}".into()),
+        });
+        let c = render(&svc);
+        assert!(c.contains("Secret=ref-prod-postgres-password,type=env,target=PGPASSWORD\n"));
+        assert!(!c.contains("Environment=PGPASSWORD"));
     }
 
     #[test]

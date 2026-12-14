@@ -1,0 +1,12 @@
+{
+  "name": "cache",
+  "kind": "SERVICE_KIND_STATEFUL",
+  "imageRef": "docker.dragonflydb.io/dragonflydb/dragonfly:latest",
+  "ports": [{ "containerPort": 6379 }],
+  "env": [{ "key": "DFLY_requirepass", "secretName": "cache_password" }],
+  "command": ["--logtostderr", "--cache_mode=true"],
+  "ulimits": ["memlock=-1:-1"],
+  "healthCmd": "redis-cli -a \"$DFLY_requirepass\" ping",
+  "healthInterval": "5s",
+  "healthRetries": 5
+}

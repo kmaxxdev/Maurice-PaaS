@@ -149,7 +149,11 @@ async fn main() -> anyhow::Result<()> {
                         service: svc,
                         image: &image,
                         version: &maurice_quadlet::image_version(&image),
-                        resolve_ref: &|r| Some(format!("<{r}>")),
+                        resolve_ref: &|r| {
+                            maurice_core::refs::resolve_for_unit(&ws, env, r).or_else(|| {
+                                Some(maurice_core::refs::RefValue::Plain(format!("<{r}>")))
+                            })
+                        },
                         enabled: true,
                     })?;
                     println!("# ==> {}\n{}", unit.file_name, unit.content);
