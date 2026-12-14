@@ -7,12 +7,14 @@
 //! [`DryRunAgent`] records what it would do; [`HostAgent`] does it, as root,
 //! through fixed system tools.
 
+pub mod git;
 pub mod host;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
+pub use git::TreeEntry;
 pub use host::HostAgent;
 
 #[derive(Debug, thiserror::Error)]
@@ -106,8 +108,63 @@ pub trait Agent: Send + Sync {
     /// has no health check or nothing runs.
     async fn container_health(&self, user: &UserRef, unit_stem: &str) -> Result<Option<String>>;
 
-    // --- clone a repository and build an image, both as the workspace user ---
+    // --- export the project mirror at a commit and build an image, as the workspace user ---
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult>;
+
+    // --- the project git mirror in the workspace home (see [`git`]), as the workspace user.
+    // Default: unsupported, for agents that never plan builds. ---
+    /// Create the mirror on first use and fetch every branch and tag.
+    async fn git_fetch(&self, _user: &UserRef, _repo: &GitRepo) -> Result<()> {
+        Err(unsupported("git_fetch"))
+    }
+    /// Full commit id of a branch, tag or commit in the mirror.
+    async fn git_resolve(&self, _user: &UserRef, _repo: &GitRepo, _rev: &str) -> Result<String> {
+        Err(unsupported("git_resolve"))
+    }
+    /// Every file of a commit with its object id; reads no blob.
+    async fn git_ls_tree(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _sha: &str,
+    ) -> Result<Vec<TreeEntry>> {
+        Err(unsupported("git_ls_tree"))
+    }
+    /// Files that differ between two commits, limited to `:(glob)`/`:(literal)` pathspecs.
+    async fn git_diff_names(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _from: &str,
+        _to: &str,
+        _pathspecs: &[String],
+    ) -> Result<Vec<String>> {
+        Err(unsupported("git_diff_names"))
+    }
+    /// Newest commit at or before `sha` that touched the pathspecs.
+    async fn git_last_commit(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _sha: &str,
+        _pathspecs: &[String],
+    ) -> Result<Option<String>> {
+        Err(unsupported("git_last_commit"))
+    }
+    /// One file's contents at a commit.
+    async fn git_show(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _sha: &str,
+        _path: &str,
+    ) -> Result<Vec<u8>> {
+        Err(unsupported("git_show"))
+    }
+    /// Whether the user's image store has this reference (`podman image exists`).
+    async fn image_exists(&self, _user: &UserRef, _image_ref: &str) -> Result<bool> {
+        Err(unsupported("image_exists"))
+    }
 
     // --- files in the workspace home outside the quadlet dir (edge config), relative paths ---
     async fn write_user_file(&self, user: &UserRef, rel_path: &str, content: &str) -> Result<()>;
@@ -176,6 +233,55 @@ pub trait Agent: Send + Sync {
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()>;
     async fn read_host_file(&self, path: &str) -> Result<Option<String>>;
     async fn podman_exec_root(&self, container: &str, args: &[&str]) -> Result<String>;
+
+    /// True for agents that change nothing and read no repository (`serve --dry-run`);
+    /// the planner then uses stand-in data where a real host would answer.
+    fn simulated(&self) -> bool {
+        false
+    }
+}
+
+fn unsupported(op: &str) -> AgentError {
+    AgentError::Refused(format!("{op} is not supported by this agent"))
+}
+
+/// A project's repository as the mirror operations see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitRepo {
+    /// Mirror name, one per project: `~/.cache/maurice/git/<mirror>.git`.
+    pub mirror: String,
+    /// Clone URL (https, ssh or file).
+    pub url: String,
+    /// Private key in PEM for ssh remotes; written to the user's home with mode 0600.
+    #[serde(skip_serializing, default)]
+    pub ssh_key: Option<Vec<u8>>,
+}
+
+/// Image references the panel builds or checks: `localhost/<path>:<tag>`.
+pub fn validate_image_ref(r: &str) -> Result<()> {
+    let ok = r.rsplit_once(':').is_some_and(|(name, tag)| {
+        name.starts_with("localhost/")
+            && name.len() <= 200
+            && !name.contains("..")
+            && name.bytes().all(|b| {
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'/' | b'-' | b'.' | b'_')
+            })
+            && !tag.is_empty()
+            && tag.len() <= 128
+            && !tag.starts_with(['-', '.'])
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    });
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!(
+            "invalid image reference '{r}'"
+        )))
+    }
 }
 
 /// Relative paths the panel may write in a workspace home: a single directory level
@@ -440,23 +546,26 @@ pub fn validate_timer_name(timer: &str) -> Result<()> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildSpec {
-    /// Clone URL (https or ssh).
-    pub repo: String,
-    /// Branch or tag.
-    pub git_ref: String,
-    /// Private key in PEM for ssh clones; written to the user's home with mode 0600.
-    #[serde(skip_serializing)]
-    pub ssh_key: Option<Vec<u8>>,
+    /// The project repository; its mirror is fetched first if it lacks `commit`.
+    pub repo: GitRepo,
+    /// Full commit id to build, pinned when the deploy was planned.
+    pub commit: String,
     /// Dockerfile path and context directory, both relative to the repository root.
     pub dockerfile: String,
     pub context: String,
     /// `--build-arg KEY=value` pairs.
     #[serde(default)]
     pub args: Vec<(String, String)>,
-    /// Image name without tag, e.g. `localhost/shop/web`; the tag becomes the commit sha.
-    pub image: String,
-    /// Scratch name for the checkout directory, e.g. the service name.
+    /// Stage to build (`--target`).
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Full reference to tag, e.g. `localhost/shop/web/api:in-5be0c4d1e8a27f93`.
+    pub image_ref: String,
+    /// Scratch name for the exported tree, e.g. the unit stem.
     pub checkout: String,
+    /// Ignore every cache: `--no-cache --pull=always`.
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -538,8 +647,14 @@ pub enum Op {
     BuildImage {
         user: String,
         repo: String,
-        git_ref: String,
+        commit: String,
         image: String,
+        force: bool,
+    },
+    GitFetch {
+        user: String,
+        mirror: String,
+        url: String,
     },
     WriteUserFile {
         user: String,
@@ -641,6 +756,9 @@ impl DryRunAgent {
 
 #[async_trait]
 impl Agent for DryRunAgent {
+    fn simulated(&self) -> bool {
+        true
+    }
     async fn create_user(&self, user: &NewUser) -> Result<UserRef> {
         self.record(Op::CreateUser(user.clone()));
         let mut uid = self.next_uid.lock().expect("uid counter");
@@ -703,11 +821,34 @@ impl Agent for DryRunAgent {
         });
         Ok(())
     }
-    async fn unit_status(&self, _user: &UserRef, unit: &str) -> Result<UnitStatus> {
+    async fn unit_status(&self, user: &UserRef, unit: &str) -> Result<UnitStatus> {
+        // A unit started (and not stopped since) in this process reports as running, so
+        // deploys under `serve --dry-run` settle instead of failing as "stayed down".
+        let running = self
+            .ops
+            .lock()
+            .expect("dry-run log")
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                Op::StartUnit { user: u, unit: n } | Op::RestartUnit { user: u, unit: n }
+                    if *u == user.name && n == unit =>
+                {
+                    Some(true)
+                }
+                Op::StopUnit { user: u, unit: n } if *u == user.name && n == unit => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        let (active, sub) = if running {
+            ("active", "running")
+        } else {
+            ("inactive", "dead")
+        };
         Ok(UnitStatus {
             unit: unit.into(),
-            active_state: "inactive".into(),
-            sub_state: "dead".into(),
+            active_state: active.into(),
+            sub_state: sub.into(),
             since_unix: None,
             n_restarts: None,
         })
@@ -750,15 +891,79 @@ impl Agent for DryRunAgent {
     async fn build_image(&self, user: &UserRef, spec: &BuildSpec) -> Result<BuildResult> {
         self.record(Op::BuildImage {
             user: user.name.clone(),
-            repo: spec.repo.clone(),
-            git_ref: spec.git_ref.clone(),
-            image: spec.image.clone(),
+            repo: spec.repo.url.clone(),
+            commit: spec.commit.clone(),
+            image: spec.image_ref.clone(),
+            force: spec.force,
         });
         Ok(BuildResult {
-            git_sha: "0000000".into(),
-            image_ref: format!("{}:0000000", spec.image),
+            git_sha: spec.commit.clone(),
+            image_ref: spec.image_ref.clone(),
             log_tail: "dry-run".into(),
         })
+    }
+    async fn git_fetch(&self, user: &UserRef, repo: &GitRepo) -> Result<()> {
+        git::validate_name(&repo.mirror)?;
+        git::validate_url(&repo.url)?;
+        self.record(Op::GitFetch {
+            user: user.name.clone(),
+            mirror: repo.mirror.clone(),
+            url: repo.url.clone(),
+        });
+        Ok(())
+    }
+    async fn git_resolve(&self, _user: &UserRef, _repo: &GitRepo, rev: &str) -> Result<String> {
+        git::validate_rev(rev)?;
+        Ok(if git::validate_sha(rev).is_ok() {
+            rev.to_string()
+        } else {
+            "0".repeat(40)
+        })
+    }
+    async fn git_ls_tree(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        sha: &str,
+    ) -> Result<Vec<TreeEntry>> {
+        git::validate_sha(sha)?;
+        Ok(vec![])
+    }
+    async fn git_diff_names(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _from: &str,
+        _to: &str,
+        _pathspecs: &[String],
+    ) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+    async fn git_last_commit(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        sha: &str,
+        _pathspecs: &[String],
+    ) -> Result<Option<String>> {
+        Ok(Some(sha.to_string()))
+    }
+    async fn git_show(
+        &self,
+        _user: &UserRef,
+        _repo: &GitRepo,
+        _sha: &str,
+        _path: &str,
+    ) -> Result<Vec<u8>> {
+        Ok(vec![])
+    }
+    async fn image_exists(&self, user: &UserRef, image_ref: &str) -> Result<bool> {
+        validate_image_ref(image_ref)?;
+        // Images "built" earlier in this process exist, so a second dry-run deploy at the
+        // same inputs plans "unchanged" like a real host would.
+        Ok(self.ops.lock().expect("dry-run log").iter().any(|op| {
+            matches!(op, Op::BuildImage { user: u, image, .. } if *u == user.name && image == image_ref)
+        }))
     }
 
     async fn write_user_file(&self, user: &UserRef, rel_path: &str, content: &str) -> Result<()> {
@@ -975,6 +1180,20 @@ mod tests {
         assert!(validate_user_systemd_unit("maurice-../x.timer").is_err());
         assert!(validate_user_systemd_unit("maurice-x.socket").is_err());
         assert!(validate_timer_name("maurice-backup-prod-postgres.service").is_err());
+    }
+
+    #[test]
+    fn image_refs() {
+        assert!(validate_image_ref("localhost/shop/web/api:in-5be0c4d1e8a27f93").is_ok());
+        assert!(validate_image_ref("localhost/shop/dev/api:a732268fc93d").is_ok());
+        assert!(
+            validate_image_ref("localhost/shop/api").is_err(),
+            "needs a tag"
+        );
+        assert!(validate_image_ref("docker.io/library/nginx:1").is_err());
+        assert!(validate_image_ref("localhost/Shop/api:x").is_err());
+        assert!(validate_image_ref("localhost/shop/api:-x").is_err());
+        assert!(validate_image_ref("localhost/../api:x").is_err());
     }
 
     #[test]

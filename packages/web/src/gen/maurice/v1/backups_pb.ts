@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file maurice/v1/backups.proto.
  */
 export const file_maurice_v1_backups: GenFile = /*@__PURE__*/
-  fileDesc("ChhtYXVyaWNlL3YxL2JhY2t1cHMucHJvdG8SCm1hdXJpY2UudjEisAEKDEJhY2t1cFRhcmdldBIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIQCghlbmRwb2ludBgEIAEoCRIOCgZidWNrZXQYBSABKAkSDgoGcHJlZml4GAYgASgJEg4KBnJlZ2lvbhgHIAEoCRIuCgp1cGRhdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKwAQoWU2V0QmFja3VwVGFyZ2V0UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCghlbmRwb2ludBgDIAEoCRIOCgZidWNrZXQYBCABKAkSDgoGcHJlZml4GAUgASgJEg4KBnJlZ2lvbhgGIAEoCRIVCg1hY2Nlc3Nfa2V5X2lkGAcgASgJEhkKEXNlY3JldF9hY2Nlc3Nfa2V5GAggASgJIjAKGExpc3RCYWNrdXBUYXJnZXRzUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkiRgoZTGlzdEJhY2t1cFRhcmdldHNSZXNwb25zZRIpCgd0YXJnZXRzGAEgAygLMhgubWF1cmljZS52MS5CYWNrdXBUYXJnZXQiOAoJVGFibGVSb3dzEg4KBnNjaGVtYRgBIAEoCRINCgV0YWJsZRgCIAEoCRIMCgRyb3dzGAMgASgEItIECgZCYWNrdXASCgoCaWQYASABKAkSFAoMd29ya3NwYWNlX2lkGAIgASgJEhIKCnNlcnZpY2VfaWQYAyABKAkSDwoHc2VydmljZRgEIAEoCRIkCgtlbnZpcm9ubWVudBgFIAEoDjIPLm1hdXJpY2UudjEuRW52Eg4KBnRhcmdldBgGIAEoCRIMCgRraW5kGAcgASgJEg8KB3RyaWdnZXIYCCABKAkSKAoGc3RhdHVzGAkgASgOMhgubWF1cmljZS52MS5CYWNrdXBTdGF0dXMSEgoKb2JqZWN0X2tleRgKIAEoCRIUCgxtYW5pZmVzdF9rZXkYCyABKAkSEgoKc2l6ZV9ieXRlcxgMIAEoBBIOCgZzaGEyNTYYDSABKAkSJQoGdGFibGVzGA4gAygLMhUubWF1cmljZS52MS5UYWJsZVJvd3MSDQoFZXJyb3IYDyABKAkSLwoNdmVyaWZ5X3N0YXR1cxgQIAEoDjIYLm1hdXJpY2UudjEuVmVyaWZ5U3RhdHVzEhYKDnZlcmlmeV9zdW1tYXJ5GBEgASgJEi8KC3ZlcmlmaWVkX2F0GBIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBISCgpjcmVhdGVkX2J5GBMgASgJEi4KCnN0YXJ0ZWRfYXQYFCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi8KC2ZpbmlzaGVkX2F0GBUgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgdkZWxldGVkGBYgASgIIjYKEFJ1bkJhY2t1cFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCRIOCgZ0YXJnZXQYAiABKAkiUAoSTGlzdEJhY2t1cHNSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSFwoPaW5jbHVkZV9kZWxldGVkGAIgASgIEg0KBWxpbWl0GAMgASgNIjoKE0xpc3RCYWNrdXBzUmVzcG9uc2USIwoHYmFja3VwcxgBIAMoCzISLm1hdXJpY2UudjEuQmFja3VwIh4KEEdldEJhY2t1cFJlcXVlc3QSCgoCaWQYASABKAkiIQoTVmVyaWZ5QmFja3VwUmVxdWVzdBIKCgJpZBgBIAEoCSLPAQoSUGxhblJlc3RvcmVSZXF1ZXN0EhEKCWJhY2t1cF9pZBgBIAEoCRIxCgRtb2RlGAIgASgOMiMubWF1cmljZS52MS5QbGFuUmVzdG9yZVJlcXVlc3QuTW9kZRIUCgxzY3JhdGNoX25hbWUYAyABKAkSGgoSc2tpcF9zYWZldHlfYmFja3VwGAQgASgIIkEKBE1vZGUSFAoQTU9ERV9VTlNQRUNJRklFRBAAEhAKDE1PREVfU0NSQVRDSBABEhEKDU1PREVfSU5fUExBQ0UQAiKqAQoOQmFja3VwU2NoZWR1bGUSEgoKc2VydmljZV9pZBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEg4KBnRhcmdldBgDIAEoCRITCgtvbl9jYWxlbmRhchgEIAEoCRIRCglrZWVwX2xhc3QYBSABKA0SFwoPa2VlcF9kYWlseV9kYXlzGAYgASgNEg4KBnZlcmlmeRgHIAEoCBISCgp0aW1lcl91bml0GAggASgJIpoBChhTZXRCYWNrdXBTY2hlZHVsZVJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCRIPCgdkaXNhYmxlGAIgASgIEg0KBWV2ZXJ5GAMgASgJEg4KBnRhcmdldBgEIAEoCRIRCglrZWVwX2xhc3QYBSABKA0SFwoPa2VlcF9kYWlseV9kYXlzGAYgASgNEg4KBnZlcmlmeRgHIAEoCCIuChhHZXRCYWNrdXBTY2hlZHVsZVJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSp/CgxCYWNrdXBTdGF0dXMSHQoZQkFDS1VQX1NUQVRVU19VTlNQRUNJRklFRBAAEhkKFUJBQ0tVUF9TVEFUVVNfUlVOTklORxABEhsKF0JBQ0tVUF9TVEFUVVNfU1VDQ0VFREVEEAISGAoUQkFDS1VQX1NUQVRVU19GQUlMRUQQAyqUAQoMVmVyaWZ5U3RhdHVzEh0KGVZFUklGWV9TVEFUVVNfVU5TUEVDSUZJRUQQABIWChJWRVJJRllfU1RBVFVTX05PTkUQARIZChVWRVJJRllfU1RBVFVTX1JVTk5JTkcQAhIYChRWRVJJRllfU1RBVFVTX1BBU1NFRBADEhgKFFZFUklGWV9TVEFUVVNfRkFJTEVEEAQyjQUKB0JhY2t1cHMSWgoLTGlzdFRhcmdldHMSJC5tYXVyaWNlLnYxLkxpc3RCYWNrdXBUYXJnZXRzUmVxdWVzdBolLm1hdXJpY2UudjEuTGlzdEJhY2t1cFRhcmdldHNSZXNwb25zZRJJCglTZXRUYXJnZXQSIi5tYXVyaWNlLnYxLlNldEJhY2t1cFRhcmdldFJlcXVlc3QaGC5tYXVyaWNlLnYxLkJhY2t1cFRhcmdldBJHCgRMaXN0Eh4ubWF1cmljZS52MS5MaXN0QmFja3Vwc1JlcXVlc3QaHy5tYXVyaWNlLnYxLkxpc3RCYWNrdXBzUmVzcG9uc2USNwoDR2V0EhwubWF1cmljZS52MS5HZXRCYWNrdXBSZXF1ZXN0GhIubWF1cmljZS52MS5CYWNrdXASTwoLR2V0U2NoZWR1bGUSJC5tYXVyaWNlLnYxLkdldEJhY2t1cFNjaGVkdWxlUmVxdWVzdBoaLm1hdXJpY2UudjEuQmFja3VwU2NoZWR1bGUSNwoDUnVuEhwubWF1cmljZS52MS5SdW5CYWNrdXBSZXF1ZXN0GhIubWF1cmljZS52MS5CYWNrdXASPQoGVmVyaWZ5Eh8ubWF1cmljZS52MS5WZXJpZnlCYWNrdXBSZXF1ZXN0GhIubWF1cmljZS52MS5CYWNrdXASPwoLUGxhblJlc3RvcmUSHi5tYXVyaWNlLnYxLlBsYW5SZXN0b3JlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJPCgtTZXRTY2hlZHVsZRIkLm1hdXJpY2UudjEuU2V0QmFja3VwU2NoZWR1bGVSZXF1ZXN0GhoubWF1cmljZS52MS5CYWNrdXBTY2hlZHVsZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_maurice_v1_common]);
+  fileDesc("ChhtYXVyaWNlL3YxL2JhY2t1cHMucHJvdG8SCm1hdXJpY2UudjEisAEKDEJhY2t1cFRhcmdldBIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRIQCghlbmRwb2ludBgEIAEoCRIOCgZidWNrZXQYBSABKAkSDgoGcHJlZml4GAYgASgJEg4KBnJlZ2lvbhgHIAEoCRIuCgp1cGRhdGVkX2F0GAggASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCKwAQoWU2V0QmFja3VwVGFyZ2V0UmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCghlbmRwb2ludBgDIAEoCRIOCgZidWNrZXQYBCABKAkSDgoGcHJlZml4GAUgASgJEg4KBnJlZ2lvbhgGIAEoCRIVCg1hY2Nlc3Nfa2V5X2lkGAcgASgJEhkKEXNlY3JldF9hY2Nlc3Nfa2V5GAggASgJIj8KGURlbGV0ZUJhY2t1cFRhcmdldFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEgwKBG5hbWUYAiABKAkiNgoaRGVsZXRlQmFja3VwVGFyZ2V0UmVzcG9uc2USGAoQYmFja3Vwc19kZXRhY2hlZBgBIAEoBCIwChhMaXN0QmFja3VwVGFyZ2V0c1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJIkYKGUxpc3RCYWNrdXBUYXJnZXRzUmVzcG9uc2USKQoHdGFyZ2V0cxgBIAMoCzIYLm1hdXJpY2UudjEuQmFja3VwVGFyZ2V0IjgKCVRhYmxlUm93cxIOCgZzY2hlbWEYASABKAkSDQoFdGFibGUYAiABKAkSDAoEcm93cxgDIAEoBCLSBAoGQmFja3VwEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRISCgpzZXJ2aWNlX2lkGAMgASgJEg8KB3NlcnZpY2UYBCABKAkSJAoLZW52aXJvbm1lbnQYBSABKA4yDy5tYXVyaWNlLnYxLkVudhIOCgZ0YXJnZXQYBiABKAkSDAoEa2luZBgHIAEoCRIPCgd0cmlnZ2VyGAggASgJEigKBnN0YXR1cxgJIAEoDjIYLm1hdXJpY2UudjEuQmFja3VwU3RhdHVzEhIKCm9iamVjdF9rZXkYCiABKAkSFAoMbWFuaWZlc3Rfa2V5GAsgASgJEhIKCnNpemVfYnl0ZXMYDCABKAQSDgoGc2hhMjU2GA0gASgJEiUKBnRhYmxlcxgOIAMoCzIVLm1hdXJpY2UudjEuVGFibGVSb3dzEg0KBWVycm9yGA8gASgJEi8KDXZlcmlmeV9zdGF0dXMYECABKA4yGC5tYXVyaWNlLnYxLlZlcmlmeVN0YXR1cxIWCg52ZXJpZnlfc3VtbWFyeRgRIAEoCRIvCgt2ZXJpZmllZF9hdBgSIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEgoKY3JlYXRlZF9ieRgTIAEoCRIuCgpzdGFydGVkX2F0GBQgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIvCgtmaW5pc2hlZF9hdBgVIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHZGVsZXRlZBgWIAEoCCI2ChBSdW5CYWNrdXBSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSDgoGdGFyZ2V0GAIgASgJIlAKEkxpc3RCYWNrdXBzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEhcKD2luY2x1ZGVfZGVsZXRlZBgCIAEoCBINCgVsaW1pdBgDIAEoDSI6ChNMaXN0QmFja3Vwc1Jlc3BvbnNlEiMKB2JhY2t1cHMYASADKAsyEi5tYXVyaWNlLnYxLkJhY2t1cCIeChBHZXRCYWNrdXBSZXF1ZXN0EgoKAmlkGAEgASgJIjEKE0RlbGV0ZUJhY2t1cFJlcXVlc3QSCgoCaWQYASABKAkSDgoGZm9yZ2V0GAIgASgIIi8KFERlbGV0ZUJhY2t1cFJlc3BvbnNlEhcKD29iamVjdHNfcmVtb3ZlZBgBIAEoCCIhChNWZXJpZnlCYWNrdXBSZXF1ZXN0EgoKAmlkGAEgASgJIs8BChJQbGFuUmVzdG9yZVJlcXVlc3QSEQoJYmFja3VwX2lkGAEgASgJEjEKBG1vZGUYAiABKA4yIy5tYXVyaWNlLnYxLlBsYW5SZXN0b3JlUmVxdWVzdC5Nb2RlEhQKDHNjcmF0Y2hfbmFtZRgDIAEoCRIaChJza2lwX3NhZmV0eV9iYWNrdXAYBCABKAgiQQoETW9kZRIUChBNT0RFX1VOU1BFQ0lGSUVEEAASEAoMTU9ERV9TQ1JBVENIEAESEQoNTU9ERV9JTl9QTEFDRRACIqoBCg5CYWNrdXBTY2hlZHVsZRISCgpzZXJ2aWNlX2lkGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSDgoGdGFyZ2V0GAMgASgJEhMKC29uX2NhbGVuZGFyGAQgASgJEhEKCWtlZXBfbGFzdBgFIAEoDRIXCg9rZWVwX2RhaWx5X2RheXMYBiABKA0SDgoGdmVyaWZ5GAcgASgIEhIKCnRpbWVyX3VuaXQYCCABKAkimgEKGFNldEJhY2t1cFNjaGVkdWxlUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg8KB2Rpc2FibGUYAiABKAgSDQoFZXZlcnkYAyABKAkSDgoGdGFyZ2V0GAQgASgJEhEKCWtlZXBfbGFzdBgFIAEoDRIXCg9rZWVwX2RhaWx5X2RheXMYBiABKA0SDgoGdmVyaWZ5GAcgASgIIi4KGEdldEJhY2t1cFNjaGVkdWxlUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJKn8KDEJhY2t1cFN0YXR1cxIdChlCQUNLVVBfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGQoVQkFDS1VQX1NUQVRVU19SVU5OSU5HEAESGwoXQkFDS1VQX1NUQVRVU19TVUNDRUVERUQQAhIYChRCQUNLVVBfU1RBVFVTX0ZBSUxFRBADKpQBCgxWZXJpZnlTdGF0dXMSHQoZVkVSSUZZX1NUQVRVU19VTlNQRUNJRklFRBAAEhYKElZFUklGWV9TVEFUVVNfTk9ORRABEhkKFVZFUklGWV9TVEFUVVNfUlVOTklORxACEhgKFFZFUklGWV9TVEFUVVNfUEFTU0VEEAMSGAoUVkVSSUZZX1NUQVRVU19GQUlMRUQQBDK5BgoHQmFja3VwcxJaCgtMaXN0VGFyZ2V0cxIkLm1hdXJpY2UudjEuTGlzdEJhY2t1cFRhcmdldHNSZXF1ZXN0GiUubWF1cmljZS52MS5MaXN0QmFja3VwVGFyZ2V0c1Jlc3BvbnNlEkkKCVNldFRhcmdldBIiLm1hdXJpY2UudjEuU2V0QmFja3VwVGFyZ2V0UmVxdWVzdBoYLm1hdXJpY2UudjEuQmFja3VwVGFyZ2V0El0KDERlbGV0ZVRhcmdldBIlLm1hdXJpY2UudjEuRGVsZXRlQmFja3VwVGFyZ2V0UmVxdWVzdBomLm1hdXJpY2UudjEuRGVsZXRlQmFja3VwVGFyZ2V0UmVzcG9uc2USRwoETGlzdBIeLm1hdXJpY2UudjEuTGlzdEJhY2t1cHNSZXF1ZXN0Gh8ubWF1cmljZS52MS5MaXN0QmFja3Vwc1Jlc3BvbnNlEjcKA0dldBIcLm1hdXJpY2UudjEuR2V0QmFja3VwUmVxdWVzdBoSLm1hdXJpY2UudjEuQmFja3VwEk8KC0dldFNjaGVkdWxlEiQubWF1cmljZS52MS5HZXRCYWNrdXBTY2hlZHVsZVJlcXVlc3QaGi5tYXVyaWNlLnYxLkJhY2t1cFNjaGVkdWxlEjcKA1J1bhIcLm1hdXJpY2UudjEuUnVuQmFja3VwUmVxdWVzdBoSLm1hdXJpY2UudjEuQmFja3VwEj0KBlZlcmlmeRIfLm1hdXJpY2UudjEuVmVyaWZ5QmFja3VwUmVxdWVzdBoSLm1hdXJpY2UudjEuQmFja3VwEksKBkRlbGV0ZRIfLm1hdXJpY2UudjEuRGVsZXRlQmFja3VwUmVxdWVzdBogLm1hdXJpY2UudjEuRGVsZXRlQmFja3VwUmVzcG9uc2USPwoLUGxhblJlc3RvcmUSHi5tYXVyaWNlLnYxLlBsYW5SZXN0b3JlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJPCgtTZXRTY2hlZHVsZRIkLm1hdXJpY2UudjEuU2V0QmFja3VwU2NoZWR1bGVSZXF1ZXN0GhoubWF1cmljZS52MS5CYWNrdXBTY2hlZHVsZWIGcHJvdG8z", [file_google_protobuf_timestamp, file_maurice_v1_common]);
 
 /**
  * An S3-compatible bucket a workspace backs up to (AWS, Cloudflare R2, Garage,
@@ -131,6 +131,48 @@ export const SetBackupTargetRequestSchema: GenMessage<SetBackupTargetRequest> = 
   messageDesc(file_maurice_v1_backups, 1);
 
 /**
+ * @generated from message maurice.v1.DeleteBackupTargetRequest
+ */
+export type DeleteBackupTargetRequest = Message<"maurice.v1.DeleteBackupTargetRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteBackupTargetRequest.
+ * Use `create(DeleteBackupTargetRequestSchema)` to create a new message.
+ */
+export const DeleteBackupTargetRequestSchema: GenMessage<DeleteBackupTargetRequest> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_backups, 2);
+
+/**
+ * @generated from message maurice.v1.DeleteBackupTargetResponse
+ */
+export type DeleteBackupTargetResponse = Message<"maurice.v1.DeleteBackupTargetResponse"> & {
+  /**
+   * Kept backups that were taken to the target; their rows stay, but Maurice can no
+   * longer reach their objects (verify, restore and delete need the target).
+   *
+   * @generated from field: uint64 backups_detached = 1;
+   */
+  backupsDetached: bigint;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteBackupTargetResponse.
+ * Use `create(DeleteBackupTargetResponseSchema)` to create a new message.
+ */
+export const DeleteBackupTargetResponseSchema: GenMessage<DeleteBackupTargetResponse> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_backups, 3);
+
+/**
  * @generated from message maurice.v1.ListBackupTargetsRequest
  */
 export type ListBackupTargetsRequest = Message<"maurice.v1.ListBackupTargetsRequest"> & {
@@ -145,7 +187,7 @@ export type ListBackupTargetsRequest = Message<"maurice.v1.ListBackupTargetsRequ
  * Use `create(ListBackupTargetsRequestSchema)` to create a new message.
  */
 export const ListBackupTargetsRequestSchema: GenMessage<ListBackupTargetsRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 2);
+  messageDesc(file_maurice_v1_backups, 4);
 
 /**
  * @generated from message maurice.v1.ListBackupTargetsResponse
@@ -162,7 +204,7 @@ export type ListBackupTargetsResponse = Message<"maurice.v1.ListBackupTargetsRes
  * Use `create(ListBackupTargetsResponseSchema)` to create a new message.
  */
 export const ListBackupTargetsResponseSchema: GenMessage<ListBackupTargetsResponse> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 3);
+  messageDesc(file_maurice_v1_backups, 5);
 
 /**
  * @generated from message maurice.v1.TableRows
@@ -189,7 +231,7 @@ export type TableRows = Message<"maurice.v1.TableRows"> & {
  * Use `create(TableRowsSchema)` to create a new message.
  */
 export const TableRowsSchema: GenMessage<TableRows> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 4);
+  messageDesc(file_maurice_v1_backups, 6);
 
 /**
  * @generated from message maurice.v1.Backup
@@ -325,7 +367,7 @@ export type Backup = Message<"maurice.v1.Backup"> & {
  * Use `create(BackupSchema)` to create a new message.
  */
 export const BackupSchema: GenMessage<Backup> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 5);
+  messageDesc(file_maurice_v1_backups, 7);
 
 /**
  * @generated from message maurice.v1.RunBackupRequest
@@ -349,7 +391,7 @@ export type RunBackupRequest = Message<"maurice.v1.RunBackupRequest"> & {
  * Use `create(RunBackupRequestSchema)` to create a new message.
  */
 export const RunBackupRequestSchema: GenMessage<RunBackupRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 6);
+  messageDesc(file_maurice_v1_backups, 8);
 
 /**
  * @generated from message maurice.v1.ListBackupsRequest
@@ -378,7 +420,7 @@ export type ListBackupsRequest = Message<"maurice.v1.ListBackupsRequest"> & {
  * Use `create(ListBackupsRequestSchema)` to create a new message.
  */
 export const ListBackupsRequestSchema: GenMessage<ListBackupsRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 7);
+  messageDesc(file_maurice_v1_backups, 9);
 
 /**
  * @generated from message maurice.v1.ListBackupsResponse
@@ -395,7 +437,7 @@ export type ListBackupsResponse = Message<"maurice.v1.ListBackupsResponse"> & {
  * Use `create(ListBackupsResponseSchema)` to create a new message.
  */
 export const ListBackupsResponseSchema: GenMessage<ListBackupsResponse> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 8);
+  messageDesc(file_maurice_v1_backups, 10);
 
 /**
  * @generated from message maurice.v1.GetBackupRequest
@@ -412,7 +454,53 @@ export type GetBackupRequest = Message<"maurice.v1.GetBackupRequest"> & {
  * Use `create(GetBackupRequestSchema)` to create a new message.
  */
 export const GetBackupRequestSchema: GenMessage<GetBackupRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 9);
+  messageDesc(file_maurice_v1_backups, 11);
+
+/**
+ * @generated from message maurice.v1.DeleteBackupRequest
+ */
+export type DeleteBackupRequest = Message<"maurice.v1.DeleteBackupRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * Remove the row even when the objects cannot be removed (the target was deleted,
+   * the bucket refuses); whatever could not be removed stays in the bucket.
+   *
+   * @generated from field: bool forget = 2;
+   */
+  forget: boolean;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteBackupRequest.
+ * Use `create(DeleteBackupRequestSchema)` to create a new message.
+ */
+export const DeleteBackupRequestSchema: GenMessage<DeleteBackupRequest> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_backups, 12);
+
+/**
+ * @generated from message maurice.v1.DeleteBackupResponse
+ */
+export type DeleteBackupResponse = Message<"maurice.v1.DeleteBackupResponse"> & {
+  /**
+   * Whether the dump and manifest objects were removed from the bucket now (false when
+   * retention had removed them already, a failed backup left no dump, or with forget
+   * when the removal failed).
+   *
+   * @generated from field: bool objects_removed = 1;
+   */
+  objectsRemoved: boolean;
+};
+
+/**
+ * Describes the message maurice.v1.DeleteBackupResponse.
+ * Use `create(DeleteBackupResponseSchema)` to create a new message.
+ */
+export const DeleteBackupResponseSchema: GenMessage<DeleteBackupResponse> = /*@__PURE__*/
+  messageDesc(file_maurice_v1_backups, 13);
 
 /**
  * @generated from message maurice.v1.VerifyBackupRequest
@@ -429,7 +517,7 @@ export type VerifyBackupRequest = Message<"maurice.v1.VerifyBackupRequest"> & {
  * Use `create(VerifyBackupRequestSchema)` to create a new message.
  */
 export const VerifyBackupRequestSchema: GenMessage<VerifyBackupRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 10);
+  messageDesc(file_maurice_v1_backups, 14);
 
 /**
  * @generated from message maurice.v1.PlanRestoreRequest
@@ -466,7 +554,7 @@ export type PlanRestoreRequest = Message<"maurice.v1.PlanRestoreRequest"> & {
  * Use `create(PlanRestoreRequestSchema)` to create a new message.
  */
 export const PlanRestoreRequestSchema: GenMessage<PlanRestoreRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 11);
+  messageDesc(file_maurice_v1_backups, 15);
 
 /**
  * @generated from enum maurice.v1.PlanRestoreRequest.Mode
@@ -498,7 +586,7 @@ export enum PlanRestoreRequest_Mode {
  * Describes the enum maurice.v1.PlanRestoreRequest.Mode.
  */
 export const PlanRestoreRequest_ModeSchema: GenEnum<PlanRestoreRequest_Mode> = /*@__PURE__*/
-  enumDesc(file_maurice_v1_backups, 11, 0);
+  enumDesc(file_maurice_v1_backups, 15, 0);
 
 /**
  * @generated from message maurice.v1.BackupSchedule
@@ -554,7 +642,7 @@ export type BackupSchedule = Message<"maurice.v1.BackupSchedule"> & {
  * Use `create(BackupScheduleSchema)` to create a new message.
  */
 export const BackupScheduleSchema: GenMessage<BackupSchedule> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 12);
+  messageDesc(file_maurice_v1_backups, 16);
 
 /**
  * @generated from message maurice.v1.SetBackupScheduleRequest
@@ -610,7 +698,7 @@ export type SetBackupScheduleRequest = Message<"maurice.v1.SetBackupScheduleRequ
  * Use `create(SetBackupScheduleRequestSchema)` to create a new message.
  */
 export const SetBackupScheduleRequestSchema: GenMessage<SetBackupScheduleRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 13);
+  messageDesc(file_maurice_v1_backups, 17);
 
 /**
  * @generated from message maurice.v1.GetBackupScheduleRequest
@@ -627,7 +715,7 @@ export type GetBackupScheduleRequest = Message<"maurice.v1.GetBackupScheduleRequ
  * Use `create(GetBackupScheduleRequestSchema)` to create a new message.
  */
 export const GetBackupScheduleRequestSchema: GenMessage<GetBackupScheduleRequest> = /*@__PURE__*/
-  messageDesc(file_maurice_v1_backups, 14);
+  messageDesc(file_maurice_v1_backups, 18);
 
 /**
  * @generated from enum maurice.v1.BackupStatus
@@ -723,6 +811,16 @@ export const Backups: GenService<{
     output: typeof BackupTargetSchema;
   },
   /**
+   * scope: apply, admin; refused while a schedule uses the target.
+   *
+   * @generated from rpc maurice.v1.Backups.DeleteTarget
+   */
+  deleteTarget: {
+    methodKind: "unary";
+    input: typeof DeleteBackupTargetRequestSchema;
+    output: typeof DeleteBackupTargetResponseSchema;
+  },
+  /**
    * scope: read
    *
    * @generated from rpc maurice.v1.Backups.List
@@ -769,6 +867,18 @@ export const Backups: GenService<{
     methodKind: "unary";
     input: typeof VerifyBackupRequestSchema;
     output: typeof BackupSchema;
+  },
+  /**
+   * scope: apply in the backup's environment (in prod and staging an administrator
+   * behind a human token). Removes the objects from the bucket, then the row; refused
+   * while the backup runs or a job on it (verify, restore) runs.
+   *
+   * @generated from rpc maurice.v1.Backups.Delete
+   */
+  delete: {
+    methodKind: "unary";
+    input: typeof DeleteBackupRequestSchema;
+    output: typeof DeleteBackupResponseSchema;
   },
   /**
    * scope: plan in the service's environment; applying needs apply there.

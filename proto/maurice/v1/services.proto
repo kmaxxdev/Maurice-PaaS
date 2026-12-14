@@ -66,6 +66,16 @@ message Service {
   repeated string command = 20;
   // `name=soft[:hard]`, -1 = unlimited, e.g. "memlock=-1:-1" (`Ulimit=`).
   repeated string ulimits = 21;
+  // Build sources only: paths from the repository root the image depends on, as globs
+  // (`*` and `?` within a segment, `**` for any depth; a plain path names a file or a
+  // whole directory). Empty = the whole build context. A deploy rebuilds only when the
+  // files they match (or the Dockerfile, the ignore file, the build args or the target)
+  // change, and reuses an existing image for the same inputs. Each pattern must match a
+  // file at the deployed commit. Build args may use ${SOURCE_COMMIT} (the last commit
+  // that touched these inputs) and ${MAURICE_GIT_SHA} (the deployed commit).
+  repeated string build_inputs = 22;
+  // Build sources only: Dockerfile stage to build (`--target`); empty = the last stage.
+  string build_target = 23;
 }
 
 message UnitFile {
@@ -136,8 +146,13 @@ message StatsRequest {
 }
 message PlanDeployRequest {
   string service_id = 1;
-  // Image digest or git sha to deploy; empty = latest known.
+  // Build sources: commit or ref (branch, tag) to build, resolved to a commit when the
+  // plan is made, so apply builds exactly what the plan shows; empty = the project's
+  // git_ref. Ignored for image sources.
   string version = 2;
+  // Build sources: build even if an image for the same inputs exists, without layer
+  // cache and pulling base images again (`--no-cache --pull=always`).
+  bool force_rebuild = 3;
 }
 message PlanEnvChangeRequest {
   string service_id = 1;

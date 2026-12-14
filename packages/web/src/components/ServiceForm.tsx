@@ -23,6 +23,8 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
       .map(([k, v]) => `${k}=${v}`)
       .join("\n"),
   );
+  const [buildInputs, setBuildInputs] = createSignal((init?.buildInputs ?? []).join("\n"));
+  const [buildTarget, setBuildTarget] = createSignal(init?.buildTarget ?? "");
   const [ports, setPorts] = createSignal(
     (init?.ports ?? []).map((p) => (p.published ? `${p.containerPort}:${p.hostIp}:${p.hostPort}` : `${p.containerPort}`)).join("\n"),
   );
@@ -83,6 +85,8 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
       source: sourceKind() === "image" ? { case: "imageRef", value: image().trim() } : { case: "dockerfilePath", value: dockerfile().trim() },
       buildContext: sourceKind() === "build" ? buildContext().trim() : "",
       buildArgs: sourceKind() === "build" ? argList : {},
+      buildInputs: sourceKind() === "build" ? lines(buildInputs()) : [],
+      buildTarget: sourceKind() === "build" ? buildTarget().trim() : "",
       ports: portList,
       env: envList,
       cpu: cpu() ? Number(cpu()) : 0,
@@ -140,6 +144,10 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
               Build context (empty = Dockerfile's directory)
               <input id="sf-context" value={buildContext()} onInput={(e) => setBuildContext(e.currentTarget.value)} placeholder="." style={{ width: "160px" }} />
             </label>
+            <label>
+              Target stage (empty = last)
+              <input id="sf-build-target" value={buildTarget()} onInput={(e) => setBuildTarget(e.currentTarget.value)} style={{ width: "120px" }} />
+            </label>
           </>
         }>
           <label>
@@ -165,6 +173,12 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
         <label>
           <span>Build arguments, one per line: <code>KEY=value</code> (inlined at build time, e.g. public URLs for a front-end)</span>
           <textarea id="sf-build-args" class="mono" style={{ "min-height": "60px" }} value={buildArgs()} onInput={(e) => setBuildArgs(e.currentTarget.value)} />
+        </label>
+        <label>
+          <span>
+            Build inputs, one path or glob per line from the repository root (<code>services/api/**</code>, <code>package.json</code>); a deploy rebuilds only when they, the Dockerfile or the build args change. Empty = the whole build context. Build args may use <code>{"${SOURCE_COMMIT}"}</code> (last commit touching the inputs) and <code>{"${MAURICE_GIT_SHA}"}</code> (deployed commit, rebuilds every commit).
+          </span>
+          <textarea id="sf-build-inputs" class="mono" style={{ "min-height": "60px" }} value={buildInputs()} onInput={(e) => setBuildInputs(e.currentTarget.value)} />
         </label>
       </Show>
       <div class="row">

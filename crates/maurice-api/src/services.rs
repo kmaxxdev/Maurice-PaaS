@@ -133,7 +133,8 @@ pub enum PlanPayload {
         service_id: Uuid,
         unit: String,
         image: String,
-        build: Option<StoredBuild>,
+        // Boxed like `UpsertService::service`; serde reads it the same.
+        build: Option<Box<StoredBuild>>,
     },
     DeleteService {
         workspace_id: Uuid,
@@ -161,16 +162,39 @@ pub enum PlanPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredBuild {
     pub repo: String,
+    /// Ref or commit the deploy asked for, as shown in the plan.
     pub git_ref: String,
     pub key_secret_name: Option<String>,
     pub dockerfile: String,
     pub context: String,
+    /// Build args as passed to the build, built-ins substituted.
     #[serde(default)]
     pub args: Vec<(String, String)>,
     /// Image name without tag.
     pub image: String,
     /// Scratch checkout name, unique per environment and service.
     pub checkout: String,
+    // Change detection; plans stored before it lack these and resolve `git_ref` at apply.
+    /// Project mirror name.
+    #[serde(default)]
+    pub mirror: String,
+    /// Commit pinned when the plan was made.
+    #[serde(default)]
+    pub commit: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    /// `<image>:in-<hash>`.
+    #[serde(default)]
+    pub image_ref: String,
+    /// Build even if the image exists, without cache.
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default)]
+    pub input_hash: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<serde_json::Value>,
+    #[serde(default)]
+    pub input_commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,6 +302,8 @@ fn change_kind(kind: &str) -> planned_change::Kind {
         "move_service" => planned_change::Kind::KIND_MOVE_SERVICE,
         "backup" => planned_change::Kind::KIND_BACKUP,
         "restore" => planned_change::Kind::KIND_RESTORE,
+        "unchanged" => planned_change::Kind::KIND_UNCHANGED,
+        "reuse_image" => planned_change::Kind::KIND_REUSE_IMAGE,
         _ => planned_change::Kind::KIND_UNSPECIFIED,
     }
 }
@@ -644,11 +670,14 @@ async fn read_secret_by_podman_name(
 
 /// Image a service runs: its reference, or a placeholder tag for build sources that
 /// the first deploy replaces with the built image.
-fn image_of(svc: &maurice_core::Service, ws_name: &str, env: CoreEnv) -> String {
+fn image_of(svc: &maurice_core::Service, ws_name: &str, project: &str) -> String {
     match &svc.source {
         maurice_core::Source::Image { reference } => reference.clone(),
         maurice_core::Source::Build { .. } => {
-            format!("{}:pending", build_image_name(ws_name, env, &svc.name))
+            format!(
+                "{}:pending",
+                crate::build_plan::build_image_name(ws_name, project, &svc.name)
+            )
         }
     }
 }
@@ -657,32 +686,27 @@ fn image_of(svc: &maurice_core::Service, ws_name: &str, env: CoreEnv) -> String 
 /// deployed keeps the image of its last deployment: the placeholder tag would point
 /// the unit (and the edge, which routes by container name) at an image that does not
 /// exist, so changing e.g. a health check would take the service down until the next
-/// deploy rebuilt it. The next deploy builds and switches the image as before.
+/// deploy rebuilt it. The next deploy builds and switches the image as before. Images
+/// tagged before change detection (`localhost/<ws>/<env>/<svc>:<sha>`) count as well.
 fn upsert_image(
     svc: &maurice_core::Service,
     ws_name: &str,
-    env: CoreEnv,
+    project: &str,
     last: Option<&DeploymentRow>,
 ) -> (String, String) {
-    if let (maurice_core::Source::Build { .. }, Some(d)) = (&svc.source, last) {
-        let prefix = format!("{}:", build_image_name(ws_name, env, &svc.name));
-        if d.image_digest.starts_with(&prefix) {
-            let version = d
-                .git_sha
-                .as_deref()
-                .map(|s| s.get(..12).unwrap_or(s).to_string())
-                .unwrap_or_else(|| maurice_quadlet::image_version(&d.image_digest));
-            return (d.image_digest.clone(), version);
-        }
+    if let (maurice_core::Source::Build { .. }, Some(d)) = (&svc.source, last)
+        && crate::build_plan::is_built_image_of(&d.image_digest, ws_name, &svc.name)
+    {
+        let version = d
+            .git_sha
+            .as_deref()
+            .map(|s| s.get(..12).unwrap_or(s).to_string())
+            .unwrap_or_else(|| maurice_quadlet::image_version(&d.image_digest));
+        return (d.image_digest.clone(), version);
     }
-    let image = image_of(svc, ws_name, env);
+    let image = image_of(svc, ws_name, project);
     let version = maurice_quadlet::image_version(&image);
     (image, version)
-}
-
-/// Image name (without tag) for a service built from a Dockerfile.
-fn build_image_name(ws_name: &str, env: CoreEnv, service: &str) -> String {
-    format!("localhost/{ws_name}/{env}/{service}")
 }
 
 /// Workspace without its services: enough to render network units.
@@ -1525,7 +1549,12 @@ impl Services for ServicesSvc {
                 .map_err(internal)?,
             None => None,
         };
-        let (image, version) = upsert_image(&core_svc, &core.name, env, last_deployment.as_ref());
+        let (image, version) = upsert_image(
+            &core_svc,
+            &core.name,
+            &project_name,
+            last_deployment.as_ref(),
+        );
         let deployed = match existing {
             Some(_) => {
                 let active = self
@@ -1652,8 +1681,14 @@ impl Services for ServicesSvc {
                 dockerfile,
                 context,
                 args,
+                inputs,
+                target,
             } => {
-                let image = build_image_name(&core.name, t.env, &core_svc.name);
+                let mut image = crate::build_plan::build_image_name(
+                    &core.name,
+                    &full.project.name,
+                    &core_svc.name,
+                );
                 match full.project.git_repo.as_deref().filter(|r| !r.is_empty()) {
                     None => findings.push(StoredFinding {
                         severity: "error".into(),
@@ -1669,31 +1704,51 @@ impl Services for ServicesSvc {
                             .project
                             .git_key_secret_id
                             .map(|id| loaded.secret_name()(id).unwrap_or_default());
-                        changes.push(StoredChange {
-                            kind: "build_image".into(),
-                            target: format!("{repo}@{} → {image}:<sha>", full.project.git_ref),
-                            diff: String::new(),
-                            destructive: false,
-                        });
-                        changes.push(StoredChange {
-                            kind: "write_unit".into(),
-                            target: format!(
-                                "{}/{}.container (Image= and version)",
-                                loaded.ws.unix_user, t.stem
-                            ),
-                            diff: String::new(),
-                            destructive: false,
-                        });
-                        build = Some(StoredBuild {
-                            repo: repo.to_string(),
-                            git_ref: full.project.git_ref.clone(),
-                            key_secret_name,
-                            dockerfile: dockerfile.clone(),
-                            context: context.clone(),
-                            args: args.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                            image: image.clone(),
-                            checkout: t.stem.clone(),
-                        });
+                        // The commit is pinned now, so apply builds what the plan shows.
+                        let rev = if req.version.trim().is_empty() {
+                            full.project.git_ref.clone()
+                        } else {
+                            req.version.trim().to_string()
+                        };
+                        let planned = crate::build_plan::plan_build(
+                            &self.state,
+                            loaded.ws.id,
+                            &loaded.user,
+                            full.service.id,
+                            &crate::build_plan::BuildRequest {
+                                service: &core_svc.name,
+                                project: &full.project.name,
+                                ws_name: &core.name,
+                                repo,
+                                key_secret_name,
+                                rev: &rev,
+                                dockerfile,
+                                context,
+                                args,
+                                inputs,
+                                target: target.as_deref(),
+                                force: req.force_rebuild,
+                                checkout: &t.stem,
+                            },
+                        )
+                        .await;
+                        match planned {
+                            Err(f) => findings.push(f),
+                            Ok(pb) => {
+                                changes.extend(pb.changes);
+                                changes.push(StoredChange {
+                                    kind: "write_unit".into(),
+                                    target: format!(
+                                        "{}/{}.container (Image= and version)",
+                                        loaded.ws.unix_user, t.stem
+                                    ),
+                                    diff: String::new(),
+                                    destructive: false,
+                                });
+                                image = pb.image_ref;
+                                build = Some(Box::new(pb.stored));
+                            }
+                        }
                     }
                 }
                 image
@@ -2429,54 +2484,19 @@ pub(crate) async fn execute(
             };
             let mut image = image;
             let mut git_sha = None;
+            let mut built = None;
             let mut idx = 0;
-            if let Some(b) = build {
-                events.push(event(
-                    idx,
-                    STARTED,
-                    format!("cloning {}@{} and building {}", b.repo, b.git_ref, b.image),
-                ));
-                let ssh_key = match &b.key_secret_name {
-                    Some(name) if !name.is_empty() => {
-                        let row = state
-                            .store
-                            .latest_secret(workspace_id, None, name)
-                            .await?
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("deploy key secret '{name}' not found")
-                            })?;
-                        Some(state.master_key.open(&row.encrypted_value)?)
-                    }
-                    _ => None,
-                };
-                let result = state
-                    .agent
-                    .build_image(
-                        &user,
-                        &maurice_agent::BuildSpec {
-                            repo: b.repo.clone(),
-                            git_ref: b.git_ref.clone(),
-                            ssh_key,
-                            dockerfile: b.dockerfile.clone(),
-                            context: b.context.clone(),
-                            args: b.args.clone(),
-                            image: b.image.clone(),
-                            checkout: b.checkout.clone(),
-                        },
-                    )
-                    .await?;
-                let short = result
-                    .git_sha
-                    .get(..12)
-                    .unwrap_or(&result.git_sha)
-                    .to_string();
-                events.push(event(
-                    idx,
-                    DONE,
-                    format!("built {} from {short}", result.image_ref),
-                ));
-                image = result.image_ref.clone();
-                git_sha = Some(result.git_sha.clone());
+            if let Some(b) = &build {
+                let mut lines = Vec::new();
+                let r =
+                    crate::build_plan::run_build(state, workspace_id, &user, b, &mut lines).await;
+                for (started, line) in lines {
+                    events.push(event(idx, if started { STARTED } else { DONE }, line));
+                }
+                let r = r?;
+                image = r.image_ref.clone();
+                git_sha = Some(r.commit.clone());
+                built = Some(r);
                 idx += 1;
             }
             // Re-render the container unit with the image to run and mark it enabled, so it
@@ -2564,6 +2584,12 @@ pub(crate) async fn execute(
                     status: if ok { "healthy" } else { "failed" }.into(),
                     started_at: started,
                     finished_at: Some(OffsetDateTime::now_utc()),
+                    input_hash: build.as_ref().and_then(|b| b.input_hash.clone()),
+                    inputs: build.as_ref().and_then(|b| b.inputs.clone()),
+                    input_commit: build.as_ref().and_then(|b| b.input_commit.clone()),
+                    image_ref: Some(image.clone()),
+                    build_reused: built.as_ref().map(|b| b.reused),
+                    base_digests: None,
                 })
                 .await?;
             let outcome = outcome?;
@@ -2854,7 +2880,7 @@ impl Plans for PlansSvc {
 #[cfg(test)]
 mod tests {
     use super::upsert_image;
-    use maurice_core::{Env as CoreEnv, HealthTiming, Resources, Service, ServiceKind, Source};
+    use maurice_core::{HealthTiming, Resources, Service, ServiceKind, Source};
     use maurice_db::DeploymentRow;
     use time::OffsetDateTime;
     use uuid::Uuid;
@@ -2867,6 +2893,8 @@ mod tests {
                 dockerfile: "Dockerfile".into(),
                 context: ".".into(),
                 args: Default::default(),
+                inputs: vec![],
+                target: None,
             },
             ports: vec![],
             env: vec![],
@@ -2891,27 +2919,60 @@ mod tests {
             status: "healthy".into(),
             started_at: OffsetDateTime::UNIX_EPOCH,
             finished_at: None,
+            input_hash: None,
+            inputs: None,
+            input_commit: None,
+            image_ref: None,
+            build_reused: None,
+            base_digests: None,
         }
     }
 
     #[test]
     fn upsert_of_a_deployed_built_service_keeps_its_image() {
         let svc = built("api");
-        let (image, version) = upsert_image(&svc, "shop", CoreEnv::Dev, None);
-        assert_eq!(image, "localhost/shop/dev/api:pending");
+        let (image, version) = upsert_image(&svc, "shop", "web", None);
+        assert_eq!(image, "localhost/shop/web/api:pending");
         assert_eq!(version, "pending");
 
+        // A deployment from before change detection (environment in the name, sha tag)
+        // keeps running: the upsert must not point the unit at a missing image.
         let d = deployment(
             "localhost/shop/dev/api:a732268fc93d",
             Some("a732268fc93d0123456789abcdef0123456789ab"),
         );
-        let (image, version) = upsert_image(&svc, "shop", CoreEnv::Dev, Some(&d));
+        let (image, version) = upsert_image(&svc, "shop", "web", Some(&d));
         assert_eq!(image, "localhost/shop/dev/api:a732268fc93d");
+        assert_eq!(version, "a732268fc93d");
+
+        // The current naming: project in the name, input hash tag.
+        let d = deployment(
+            "localhost/shop/web/api:in-5be0c4d1e8a27f93",
+            Some("a732268fc93d0123456789abcdef0123456789ab"),
+        );
+        let (image, version) = upsert_image(&svc, "shop", "web", Some(&d));
+        assert_eq!(image, "localhost/shop/web/api:in-5be0c4d1e8a27f93");
         assert_eq!(version, "a732268fc93d");
 
         // A deployment of another image (renamed service) does not count.
         let other = deployment("localhost/shop/dev/web:a732268fc93d", None);
-        let (image, _) = upsert_image(&svc, "shop", CoreEnv::Dev, Some(&other));
-        assert_eq!(image, "localhost/shop/dev/api:pending");
+        let (image, _) = upsert_image(&svc, "shop", "web", Some(&other));
+        assert_eq!(image, "localhost/shop/web/api:pending");
+    }
+
+    #[test]
+    fn plans_stored_before_change_detection_still_load() {
+        let old = serde_json::json!({
+            "repo": "git@example.invalid:shop.git",
+            "git_ref": "main",
+            "key_secret_name": null,
+            "dockerfile": "Dockerfile",
+            "context": ".",
+            "args": [],
+            "image": "localhost/shop/dev/api",
+            "checkout": "dev-api"
+        });
+        let b: super::StoredBuild = serde_json::from_value(old).unwrap();
+        assert!(b.commit.is_empty() && b.image_ref.is_empty() && !b.force);
     }
 }

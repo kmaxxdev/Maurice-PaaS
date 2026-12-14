@@ -36,6 +36,14 @@ pub enum BackupCommand {
     },
     /// Show one backup with its per-table row counts.
     Get { backup: String },
+    /// Delete one backup: its dump and manifest from the bucket, then its row.
+    Delete {
+        backup: String,
+        /// Remove the row even when the objects cannot be removed (the target was
+        /// deleted, the bucket refuses); they stay in the bucket.
+        #[arg(long)]
+        forget: bool,
+    },
     /// Restore a backup into a scratch container and compare row counts with its
     /// manifest; waits for the result.
     Verify {
@@ -106,6 +114,9 @@ pub enum TargetCommand {
     },
     /// List a workspace's targets (credentials are never shown).
     List { workspace: String },
+    /// Delete a target; refused while a backup schedule uses it. Backups taken to it
+    /// keep their rows but can no longer be verified, restored or deleted from the bucket.
+    Delete { workspace: String, name: String },
 }
 
 fn backup_id(arg: &str) -> anyhow::Result<String> {
@@ -327,7 +338,43 @@ pub async fn run(cmd: BackupCommand, server: &str, tier: Tier) -> anyhow::Result
                     );
                 }
             }
+            TargetCommand::Delete { workspace, name } => {
+                let resp = client
+                    .delete_target(DeleteBackupTargetRequest {
+                        workspace_id: names.workspace(&workspace).await?,
+                        name: name.clone(),
+                        ..Default::default()
+                    })
+                    .await?
+                    .into_owned();
+                println!("target {name} deleted");
+                match resp.backups_detached {
+                    0 => {}
+                    1 => println!(
+                        "1 kept backup was taken to it; its objects stay in the bucket and Maurice can no longer reach them"
+                    ),
+                    n => println!(
+                        "{n} kept backups were taken to it; their objects stay in the bucket and Maurice can no longer reach them"
+                    ),
+                }
+            }
         },
+        BackupCommand::Delete { backup, forget } => {
+            let id = backup_id(&backup)?;
+            let resp = client
+                .delete(DeleteBackupRequest {
+                    id: id.clone(),
+                    forget,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            if resp.objects_removed {
+                println!("backup {id} deleted (objects removed from the bucket)");
+            } else {
+                println!("backup {id} deleted (row only; no objects were removed now)");
+            }
+        }
         BackupCommand::Run {
             service,
             target,

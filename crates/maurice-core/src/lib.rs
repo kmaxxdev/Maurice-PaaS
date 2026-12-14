@@ -6,6 +6,7 @@
 //! or executes what is decided here.
 
 pub mod backup;
+pub mod build_input;
 pub mod image;
 pub mod model;
 pub mod refs;

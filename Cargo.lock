@@ -1349,6 +1349,7 @@ name = "maurice-agent"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "maurice-core",
  "serde",
  "serde_json",
  "thiserror",
@@ -1394,7 +1395,10 @@ dependencies = [
 name = "maurice-core"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "uuid",
 ]
