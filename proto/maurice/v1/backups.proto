@@ -32,6 +32,15 @@ message SetBackupTargetRequest {
   string access_key_id = 7;
   string secret_access_key = 8;
 }
+message DeleteBackupTargetRequest {
+  string workspace_id = 1;
+  string name = 2;
+}
+message DeleteBackupTargetResponse {
+  // Kept backups that were taken to the target; their rows stay, but Maurice can no
+  // longer reach their objects (verify, restore and delete need the target).
+  uint64 backups_detached = 1;
+}
 message ListBackupTargetsRequest {
   string workspace_id = 1;
 }
@@ -110,6 +119,18 @@ message ListBackupsResponse {
 message GetBackupRequest {
   string id = 1;
 }
+message DeleteBackupRequest {
+  string id = 1;
+  // Remove the row even when the objects cannot be removed (the target was deleted,
+  // the bucket refuses); whatever could not be removed stays in the bucket.
+  bool forget = 2;
+}
+message DeleteBackupResponse {
+  // Whether the dump and manifest objects were removed from the bucket now (false when
+  // retention had removed them already, a failed backup left no dump, or with forget
+  // when the removal failed).
+  bool objects_removed = 1;
+}
 message VerifyBackupRequest {
   string id = 1;
 }
@@ -168,6 +189,8 @@ service Backups {
   rpc ListTargets(ListBackupTargetsRequest) returns (ListBackupTargetsResponse);
   // scope: apply, admin: a target decides where a workspace's data goes.
   rpc SetTarget(SetBackupTargetRequest) returns (BackupTarget);
+  // scope: apply, admin; refused while a schedule uses the target.
+  rpc DeleteTarget(DeleteBackupTargetRequest) returns (DeleteBackupTargetResponse);
   // scope: read
   rpc List(ListBackupsRequest) returns (ListBackupsResponse);
   rpc Get(GetBackupRequest) returns (Backup);
@@ -178,6 +201,10 @@ service Backups {
   // scope: apply in the workspace. Restores into a scratch container and compares
   // row counts with the manifest; poll Get for verify_status.
   rpc Verify(VerifyBackupRequest) returns (Backup);
+  // scope: apply in the backup's environment (in prod and staging an administrator
+  // behind a human token). Removes the objects from the bucket, then the row; refused
+  // while the backup runs or a job on it (verify, restore) runs.
+  rpc Delete(DeleteBackupRequest) returns (DeleteBackupResponse);
   // scope: plan in the service's environment; applying needs apply there.
   rpc PlanRestore(PlanRestoreRequest) returns (Plan);
   // scope: apply in the service's environment: writes and enables the timer units.

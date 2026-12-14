@@ -74,6 +74,18 @@ pub struct BackupJobRow {
     pub finished_at: Option<OffsetDateTime>,
 }
 
+/// What [`Store::delete_backup_target`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetDeletion {
+    NotFound,
+    /// Schedules (by service id) still use the target; nothing was deleted.
+    InUse(Vec<Uuid>),
+    /// Deleted; this many kept backups now have no target.
+    Deleted {
+        detached: u64,
+    },
+}
+
 impl Store {
     // --- targets ---
 
@@ -172,6 +184,42 @@ impl Store {
         )
     }
 
+    /// Delete a target unless a schedule uses it (the policy's foreign key is
+    /// `restrict`). Backups taken to it keep their rows with no target. Returns the
+    /// policies that use it when it is still in use, else how many backups lost it.
+    pub async fn delete_backup_target(&self, id: Uuid) -> anyhow::Result<TargetDeletion> {
+        let mut tx = self.pool.begin().await?;
+        let users: Vec<(Uuid,)> = sqlx::query_as(
+            "select service_id from backup_policies where target_id = $1 for update",
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        if !users.is_empty() {
+            return Ok(TargetDeletion::InUse(
+                users.into_iter().map(|r| r.0).collect(),
+            ));
+        }
+        let (detached,): (i64,) = sqlx::query_as(
+            "select count(*) from backups where target_id = $1 and deleted_at is null and status = 'succeeded'",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let detached = detached as u64;
+        let gone = sqlx::query("delete from backup_targets where id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(if gone == 0 {
+            TargetDeletion::NotFound
+        } else {
+            TargetDeletion::Deleted { detached }
+        })
+    }
+
     // --- backups ---
 
     pub async fn insert_backup(&self, b: &BackupRow) -> anyhow::Result<()> {
@@ -247,6 +295,16 @@ impl Store {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Remove a backup's row and its jobs (the objects are the caller's business).
+    pub async fn delete_backup(&self, id: Uuid) -> anyhow::Result<bool> {
+        Ok(sqlx::query("delete from backups where id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0)
     }
 
     pub async fn get_backup(&self, id: Uuid) -> anyhow::Result<Option<BackupRow>> {

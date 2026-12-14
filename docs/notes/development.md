@@ -107,9 +107,11 @@ Backups (ADR-013), stateful PostgreSQL services to any S3-compatible bucket. Cre
 ```
 marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto]
 marik backup target list <ws>
+marik backup target delete <ws> main                   # admin; refused while a schedule uses it
 marik backup run <svc> [--target main] [--no-wait]     # pg_dump in a snapshot → panel (sha256) → rclone rcat; manifest next to it
 marik backup list <svc> [--all]  /  marik backup get <backup-id>   # per-table row counts from the dump's snapshot
 marik backup verify <backup-id>                        # restore into a scratch container, compare counts with the manifest
+marik backup delete <backup-id> [--forget]             # objects from the bucket, then the row; apply in its env (prod: admin)
 marik backup restore <backup-id> --into-scratch [--name x]     # plan: new service <svc>-r<id8> with the restored database
 marik backup restore <backup-id> --in-place [--skip-safety-backup]   # destructive plan: safety backup, side db, swap
 marik backup schedule <svc> --every daily@03:30 --keep 7 [--keep-daily 30] [--no-verify]  /  --off  /  (no flag: show)

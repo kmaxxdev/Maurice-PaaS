@@ -87,6 +87,13 @@ pub fn need_schedule(ws: Uuid, env: CoreEnv) -> Need {
     Need::apply().env(env).workspace(ws)
 }
 
+/// Deleting a backup removes data a restore could need: apply in the backup's
+/// environment, like any destructive change there (in prod and staging an
+/// administrator behind a human token).
+pub fn need_delete_backup(ws: Uuid, env: Option<CoreEnv>) -> Need {
+    Need::apply().env_opt(env).workspace(ws)
+}
+
 /// Planning a restore; applying it needs [`need_apply_restore`].
 pub fn need_plan_restore(ws: Uuid, env: CoreEnv) -> Need {
     Need::plan().env(env).workspace(ws)
@@ -1926,6 +1933,66 @@ impl Backups for BackupsSvc {
         Response::ok(target_to_proto(&row))
     }
 
+    async fn delete_target(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, DeleteBackupTargetRequest>,
+    ) -> ServiceResult<DeleteBackupTargetResponse> {
+        let wid = parse_uuid(req.workspace_id, "workspace")?;
+        let p = self.state.require(&ctx, need_set_target(wid)).await?;
+        let loaded = load(&self.state, wid).await?;
+        if req.name.is_empty() {
+            return Err(invalid("name the target to delete"));
+        }
+        let target = resolve_target(&self.state, wid, None, req.name).await?;
+        let path = format!("{}/{}", loaded.ws.name, target.name);
+        match self
+            .state
+            .store
+            .delete_backup_target(target.id)
+            .await
+            .map_err(internal)?
+        {
+            maurice_db::TargetDeletion::NotFound => Err(not_found("backup target", req.name)),
+            maurice_db::TargetDeletion::InUse(services) => {
+                let names: Vec<String> = services
+                    .iter()
+                    .map(|id| {
+                        loaded
+                            .services
+                            .iter()
+                            .find(|s| s.service.id == *id)
+                            .map(|s| format!("{}/{}", s.environment, s.service.name))
+                            .unwrap_or_else(|| id.to_string())
+                    })
+                    .collect();
+                Err(precondition(format!(
+                    "target {} is used by the backup schedule of {}; move or turn off the schedule first",
+                    target.name,
+                    names.join(", ")
+                )))
+            }
+            maurice_db::TargetDeletion::Deleted { detached } => {
+                auth::audit(
+                    &self.state,
+                    Some(&p),
+                    "backup.target.delete",
+                    path,
+                    "ok",
+                    format!(
+                        "{} bucket {}; {detached} kept backups detached",
+                        target.endpoint, target.bucket
+                    ),
+                )
+                .await;
+                Response::ok(DeleteBackupTargetResponse {
+                    backups_detached: detached,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+
     async fn list(
         &self,
         ctx: RequestContext,
@@ -2091,6 +2158,127 @@ impl Backups for BackupsSvc {
         shown.verify_status = "running".into();
         let t = target_name(&self.state, shown.target_id).await;
         Response::ok(backup_to_proto(&shown, &t))
+    }
+
+    async fn delete(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, DeleteBackupRequest>,
+    ) -> ServiceResult<DeleteBackupResponse> {
+        let row = backup_and_workspace(&self.state, req.id).await?;
+        let env = CoreEnv::parse(&row.environment);
+        let p = self
+            .state
+            .require(&ctx, need_delete_backup(row.workspace_id, env))
+            .await?;
+        if row.status == "running" {
+            return Err(precondition("the backup is still running"));
+        }
+        let jobs = self
+            .state
+            .store
+            .list_backup_jobs(row.id)
+            .await
+            .map_err(internal)?;
+        if row.verify_status == "running" || jobs.iter().any(|j| j.status == "running") {
+            return Err(precondition(
+                "a job on this backup (verify, restore) is running; wait for it",
+            ));
+        }
+        // No backup or restore of the service may start meanwhile.
+        let _lock = match row.service_id {
+            Some(sid) => Some(
+                self.state
+                    .backup_locks
+                    .try_lock(sid)
+                    .map_err(|e| precondition(e.to_string()))?,
+            ),
+            None => None,
+        };
+        let (ws, user) = workspace_user(&self.state, row.workspace_id)
+            .await
+            .map_err(internal)?;
+        let path = format!("{}/{}/{}", ws.name, row.environment, row.service_name);
+        let forget = req.forget;
+        let mut objects_removed = false;
+        if row.deleted_at.is_none() {
+            let removal = async {
+                let target = target_of(&self.state, &row).await?;
+                let network = format!("{}-{}", ws.name, row.environment);
+                let s3 = s3_for(&self.state, &user, &target, &network).await?;
+                let agent: &dyn Agent = &*self.state.agent;
+                let dump = s3.delete(agent, &user, &row.object_key).await;
+                let manifest = s3.delete(agent, &user, &row.manifest_key).await;
+                match (row.status.as_str(), dump, manifest) {
+                    (_, Ok(()), m) => {
+                        if let Err(e) = m {
+                            tracing::warn!(error = %e, backup = %row.id, "manifest not deleted");
+                        }
+                        Ok(true)
+                    }
+                    // A failed backup may have left no dump at all: nothing to remove.
+                    ("failed", Err(e), _) => {
+                        tracing::info!(error = %e, backup = %row.id, "failed backup had no dump to delete");
+                        Ok(false)
+                    }
+                    (_, Err(e), _) => Err(e),
+                }
+            }
+            .await;
+            match removal {
+                Ok(removed) => objects_removed = removed,
+                Err(e) if forget => {
+                    tracing::warn!(error = %e, backup = %row.id, "objects not removed; forgetting the row anyway");
+                }
+                Err(e) => {
+                    auth::audit(
+                        &self.state,
+                        Some(&p),
+                        "backup.delete",
+                        path,
+                        "failed",
+                        format!("backup {}: {e:#}", row.id),
+                    )
+                    .await;
+                    return Err(precondition(format!(
+                        "objects of backup {} were not removed: {e:#}; pass forget to remove the row anyway",
+                        row.id
+                    )));
+                }
+            }
+        }
+        self.state
+            .store
+            .delete_backup(row.id)
+            .await
+            .map_err(internal)?;
+        auth::audit(
+            &self.state,
+            Some(&p),
+            "backup.delete",
+            path,
+            "ok",
+            format!(
+                "backup {} ({}, {}): {}",
+                row.id,
+                row.trigger,
+                stamp(row.started_at),
+                if objects_removed {
+                    "objects and row removed"
+                } else if row.deleted_at.is_some() {
+                    "row removed (objects were already gone)"
+                } else if row.status == "failed" && !forget {
+                    "row removed (the failed backup left no dump)"
+                } else {
+                    "row removed; objects left in the bucket"
+                }
+            ),
+        )
+        .await;
+        Response::ok(DeleteBackupResponse {
+            objects_removed,
+            ..Default::default()
+        })
     }
 
     async fn plan_restore(
@@ -2261,6 +2449,8 @@ mod tests {
         // Restores: anyone with plan scope may plan; applying in prod needs an
         // administrator behind a human token.
         assert!(authorize(&operator, &need_plan_restore(ws, CoreEnv::Prod)).is_ok());
+        assert!(authorize(&operator, &need_delete_backup(ws, Some(CoreEnv::Dev))).is_ok());
+        assert!(authorize(&operator, &need_delete_backup(ws, Some(CoreEnv::Prod))).is_err());
         assert!(authorize(&operator, &need_apply_restore(Some(CoreEnv::Prod))).is_err());
         assert!(authorize(&admin_bot, &need_apply_restore(Some(CoreEnv::Prod))).is_err());
         assert!(authorize(&admin, &need_apply_restore(Some(CoreEnv::Prod))).is_ok());
