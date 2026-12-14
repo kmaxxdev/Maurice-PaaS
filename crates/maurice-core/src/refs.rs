@@ -305,16 +305,16 @@ pub fn default_health_cmd(svc: &Service) -> Option<String> {
         .iter()
         .any(|n| reference.contains(n))
     {
-        let mut cmd = String::from("pg_isready -U ");
-        cmd.push_str(if declared(PG_USER) {
-            "$POSTGRES_USER"
+        // Quoted so odd values survive the shell; `${POSTGRES_DB:-…}` covers a
+        // database variable that is declared but empty at run time. The renderer wraps
+        // a command that ends in a quote so Quadlet does not strip it.
+        Some(if declared(PG_USER) {
+            r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#.into()
+        } else if declared(PG_DB) {
+            r#"pg_isready -U postgres -d "${POSTGRES_DB:-postgres}""#.into()
         } else {
-            "postgres"
-        });
-        if declared(PG_DB) {
-            cmd.push_str(" -d $POSTGRES_DB");
-        }
-        Some(cmd)
+            "pg_isready -U postgres".into()
+        })
     } else if ["dragonfly", "valkey", "redis"]
         .iter()
         .any(|n| reference.contains(n))
@@ -643,7 +643,7 @@ mod tests {
         );
         assert_eq!(
             default_health_cmd(&pg(vec![("POSTGRES_USER", lit("app"))])).as_deref(),
-            Some("pg_isready -U $POSTGRES_USER")
+            Some(r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#)
         );
         assert_eq!(
             default_health_cmd(&pg(vec![
@@ -651,7 +651,7 @@ mod tests {
                 ("POSTGRES_DB", lit("shop")),
             ]))
             .as_deref(),
-            Some("pg_isready -U $POSTGRES_USER -d $POSTGRES_DB")
+            Some(r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#)
         );
         // An empty literal means the image default.
         assert_eq!(
