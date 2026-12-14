@@ -1101,7 +1101,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 .exec(ExecRequest {
                     service_id: names.service(&id).await?,
                     command,
-                    stdin: input.into(),
+                    stdin: input,
                     timeout_secs: timeout,
                     ..Default::default()
                 })

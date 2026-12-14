@@ -1844,8 +1844,8 @@ impl Services for ServicesSvc {
         })?;
         Response::ok(ExecResponse {
             exit_code: o.exit_code,
-            stdout: o.stdout.into(),
-            stderr: o.stderr.into(),
+            stdout: o.stdout,
+            stderr: o.stderr,
             timed_out: o.timed_out,
             truncated: o.truncated,
             ..Default::default()
