@@ -537,6 +537,20 @@ pub fn refs_in(template: &str) -> Vec<String> {
     out
 }
 
+/// `{{service.field}}` references a template reaches: its own and those in the values
+/// of the variables it uses, followed through variables that use other variables.
+pub fn refs_reached(bindings: &Bindings, template: &str) -> Vec<String> {
+    let mut out = refs_in(template);
+    for name in names_used(bindings, template) {
+        if let Some(value) = bindings.variables.get(&name) {
+            out.extend(refs_in(value));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Where a service uses a name: in env values, in build args.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Usage {
@@ -986,5 +1000,22 @@ mod tests {
         );
         assert!(is_variable_name("API_HOST") && is_variable_name("_x1"));
         assert!(!is_variable_name("1A") && !is_variable_name("A-B") && !is_variable_name(""));
+    }
+
+    #[test]
+    fn refs_are_reached_through_variables() {
+        let mut b = Bindings::default();
+        b.variables
+            .insert("DB_HOST".into(), "{{postgres.host}}".into());
+        b.variables.insert(
+            "DSN".into(),
+            "postgres://${DB_HOST}:{{postgres.port}}/app".into(),
+        );
+        b.variables.insert("UNUSED".into(), "{{redis.url}}".into());
+        assert_eq!(
+            refs_reached(&b, "${DSN}?x={{api.domain}}"),
+            ["{{api.domain}}", "{{postgres.host}}", "{{postgres.port}}"]
+        );
+        assert!(refs_reached(&b, "plain").is_empty());
     }
 }

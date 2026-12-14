@@ -1134,30 +1134,41 @@ pub enum BackupOp {
     },
 }
 
-/// Services of the same environment whose environment references this one
-/// (`{{postgres.url}}`): their connections go away during an in-place restore.
+/// Services of the same environment that use this one and lose their connections
+/// during an in-place restore: env values that reference it (`{{postgres.url}}`),
+/// directly, inside a template or through the variables a template uses, and services
+/// that declare `depends_on` it. Jobs are left out: they are not running, and starting
+/// one again would run it again.
 pub(crate) fn dependents_of(loaded: &Loaded, env: CoreEnv, service: &str) -> Vec<String> {
     let core = loaded.core();
     let Some(e) = core.environment(env) else {
         return vec![];
     };
+    dependents_in(e, service)
+        .into_iter()
+        .map(|s| format!("{}.service", maurice_quadlet::unit_stem(env, &s)))
+        .collect()
+}
+
+fn dependents_in(e: &maurice_core::Environment, service: &str) -> Vec<String> {
+    let names_it =
+        |r: &String| maurice_core::validate::parse_ref(r).is_some_and(|(t, _)| t == service);
     let mut out: Vec<String> = e
         .services()
-        .filter(|s| s.name != service)
+        .filter(|s| s.name != service && s.kind != maurice_core::ServiceKind::Job)
         .filter(|s| {
-            s.env.iter().any(|v| match &v.value {
-                maurice_core::EnvValue::Ref(r) => {
-                    maurice_core::validate::parse_ref(r).is_some_and(|(t, _)| t == service)
-                }
-                maurice_core::EnvValue::Template(t) => {
-                    maurice_core::template::refs_in(t).iter().any(|r| {
-                        maurice_core::validate::parse_ref(r).is_some_and(|(t, _)| t == service)
-                    })
-                }
-                _ => false,
-            })
+            s.depends_on.iter().any(|d| d.service == service)
+                || s.env.iter().any(|v| match &v.value {
+                    maurice_core::EnvValue::Ref(r) => names_it(r),
+                    maurice_core::EnvValue::Template(t) => {
+                        maurice_core::template::refs_reached(&e.bindings, t)
+                            .iter()
+                            .any(names_it)
+                    }
+                    _ => false,
+                })
         })
-        .map(|s| format!("{}.service", maurice_quadlet::unit_stem(env, &s.name)))
+        .map(|s| s.name.clone())
         .collect();
     out.sort();
     out
@@ -2635,5 +2646,85 @@ mod tests {
         assert_eq!(rfc3339(t), "2026-12-14T10:00:00Z");
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(3 * 1024 * 1024), "3.0 MiB");
+    }
+
+    #[test]
+    fn dependents_follow_templates_variables_and_depends_on() {
+        use maurice_core::*;
+        let svc = |name: &str, kind: ServiceKind, env: Vec<(&str, EnvValue)>| Service {
+            name: name.into(),
+            kind,
+            source: Source::Image {
+                reference: "docker.io/library/alpine:3".into(),
+            },
+            ports: vec![],
+            env: env
+                .into_iter()
+                .map(|(k, v)| EnvVar {
+                    key: k.into(),
+                    value: v,
+                })
+                .collect(),
+            volumes: vec![],
+            resources: Resources::default(),
+            isolated: false,
+            health_cmd: None,
+            health: HealthTiming::default(),
+            command: vec![],
+            ulimits: vec![],
+            routes: vec![],
+            depends_on: vec![],
+            hardening: Hardening::default(),
+        };
+        let mut waits = svc("waits", ServiceKind::Stateless, vec![]);
+        waits.depends_on = vec![Dependency {
+            service: "postgres".into(),
+            condition: DependencyCondition::Healthy,
+        }];
+        let mut bindings = Bindings::default();
+        bindings
+            .variables
+            .insert("DB_HOST".into(), "{{postgres.host}}".into());
+        let e = Environment {
+            env: Env::Dev,
+            projects: vec![Project {
+                name: "p".into(),
+                git_repo: None,
+                services: vec![
+                    svc("postgres", ServiceKind::Stateful, vec![]),
+                    svc(
+                        "direct",
+                        ServiceKind::Stateless,
+                        vec![("U", EnvValue::Ref("{{postgres.url}}".into()))],
+                    ),
+                    svc(
+                        "tpl",
+                        ServiceKind::Stateless,
+                        vec![("U", EnvValue::Template("x={{postgres.host}}".into()))],
+                    ),
+                    svc(
+                        "via_var",
+                        ServiceKind::Stateless,
+                        vec![("U", EnvValue::Template("postgres://${DB_HOST}/app".into()))],
+                    ),
+                    svc(
+                        "migrate",
+                        ServiceKind::Job,
+                        vec![("U", EnvValue::Template("${DB_HOST}".into()))],
+                    ),
+                    svc(
+                        "other",
+                        ServiceKind::Stateless,
+                        vec![("U", EnvValue::Template("{{redis.url}}".into()))],
+                    ),
+                    waits,
+                ],
+            }],
+            bindings,
+        };
+        assert_eq!(
+            dependents_in(&e, "postgres"),
+            ["direct", "tpl", "via_var", "waits"]
+        );
     }
 }
