@@ -1,9 +1,12 @@
 <div align="center">
 
+<img src="brand/logo/maurice-paas.png" alt="Maurice PaaS" width="260">
+
 # Maurice PaaS
 
 **A self-hosted deployment panel for one server, built on rootless Podman, Quadlet and systemd.**
 
+[![Release](https://img.shields.io/github/v/release/kmaxxdev/Maurice-PaaS?include_prereleases&sort=semver)](https://github.com/kmaxxdev/Maurice-PaaS/releases)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-pre--release-orange.svg)](#status)
 [![Board](https://img.shields.io/badge/tasks-project%20board-8A2BE2.svg)](https://github.com/users/kmaxxdev/projects/1)
@@ -50,6 +53,22 @@ host ── workspace ─┬─ environment (dev / staging / prod) ── servic
   reachable from outside until you expose it.
 
 More in [concepts](docs/concepts.md).
+
+## Install
+
+Prebuilt static binaries for Linux x86_64 and aarch64 are on the
+[releases page](https://github.com/kmaxxdev/Maurice-PaaS/releases). On a host with Podman 5:
+
+```
+curl -fsSLO https://github.com/kmaxxdev/Maurice-PaaS/releases/download/v0.3.0/install.sh
+sudo sh install.sh --version 0.3.0      # checks SHA-256, installs maurice and marik into /usr/local/bin
+sudo maurice host prepare               # prints the admin password once
+sudo systemctl enable --now maurice     # panel on 127.0.0.1:7700
+marik login -u admin
+```
+
+Requirements, upgrades and the first deploy: [docs/install-from-release.md](docs/install-from-release.md).
+Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 

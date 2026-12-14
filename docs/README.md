@@ -9,6 +9,8 @@ repository root is the short introduction and quick start.
 |---|---|
 | [Concepts](concepts.md) | host, workspace, environment, project, service; plans and apply; port blocks; the edge |
 | [Installation](installation.md) | requirements, building, `host prepare`, `maurice.env`, first login |
+| [Install from a release](install-from-release.md) | prebuilt binaries, `install.sh`, upgrades |
+| [Releasing](releasing.md) | versioning rule, changelog, tags, the release workflow |
 | [Services](services.md) | image and build sources, ports, env, secrets, references, health, command, ulimits |
 | [Deploys](deploys.md) | deploy plans, change detection, build inputs, no-op deploys, rebuild, settle rules |
 | [Edge](edge.md) | routes, domains, TLS modes, internal routes |
