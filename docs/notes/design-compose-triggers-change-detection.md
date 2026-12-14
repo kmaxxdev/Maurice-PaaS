@@ -3,7 +3,7 @@
 - **Date:** 2026-12-14
 - **Issues:** #42 (compose spike), #41 (change detection), #40 (triggers); related #26 (webhooks), #25 (registry, deploy by digest), #37 (promotion), #39 (named networks)
 - **Status:** draft for the owner's review. Once the open questions are answered, the result becomes ADR-013 (compose projects) and ADR-014 (change detection and triggers).
-- **Progress (2026-12-14):** S1–S3 are in `main` (merge `6c01180`). S5–S7 (variables and templates, dependencies and jobs, volumes and hardening) are being integrated on `feat/compose-groundwork`. S4 and S8–S14 are open, one issue each on the board. ADR-013 went to PostgreSQL backups, so the records this note turns into will take the next free numbers.
+- **Progress (2026-12-14):** S1–S3 are in `main` (merge `6c01180`). S5–S7 (variables and templates, dependencies and jobs, volumes and hardening) are in `main` too (merge `d479c1f`). S4 and S8–S14 are open, one issue each on the board. ADR-013 went to PostgreSQL backups, so the records this note turns into will take the next free numbers.
 
 Built against the code at `f593511` (`feat/service-runtime-options`) and the compose files of
 `affiliate-forms`, `oil-rig-pump`, `oil-voyage`, `buy-button` and `nicewin-monorepo`.

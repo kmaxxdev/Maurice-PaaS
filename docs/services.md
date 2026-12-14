@@ -181,11 +181,11 @@ maurice service delete shop/prod/web [--purge-volumes] && maurice plan apply <id
 `--purge-volumes` removes the `.volume` units; the data stays on disk. A scratch copy restored
 from a backup is the exception: deleting it always removes its volumes and data.
 
-## Compose groundwork (being integrated)
+## Compose groundwork
 
-> Everything in this section is on the branch `feat/compose-groundwork` (slices S5–S7 of the
-> [design note](notes/design-compose-triggers-change-detection.md)) and lands in `main` after
-> it has been verified on a host. Names and details may still change.
+> Slices S5–S7 of the [design note](notes/design-compose-triggers-change-detection.md),
+> merged into `main` on 2026-12-14 (`d479c1f`). Parts were exercised on the dev VM during
+> integration; this is the newest part of Maurice and details may still change.
 
 ### Variables and template values
 

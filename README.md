@@ -136,10 +136,10 @@ implemented and covered by tests but never exercised on a host.
 | Operate | logs with follow, live stats, `service exec`, names instead of ids in the CLI, journald limits, short image names | verified on a host |
 | Web UI | workspaces, services, plans, logs, stats, routes, backups, settings | functional, no visual pass |
 
-Being integrated on `feat/compose-groundwork` (merged after host verification): variables and
-template env values (`marik var`, `https://${API_HOST}/v1`), `{{svc.domain}}` and
-`{{svc.public_url}}`, `depends_on`, job services, named volumes, hardening options. See
-[services](docs/services.md#compose-groundwork-being-integrated).
+Newest, merged on 2026-12-14 and only partly exercised on a host: variables and template env
+values (`marik var`, `https://${API_HOST}/v1`), `{{svc.domain}}` and `{{svc.public_url}}`,
+`depends_on`, job services, named volumes, hardening options. See
+[services](docs/services.md#compose-groundwork).
 
 ## Not there yet
 
