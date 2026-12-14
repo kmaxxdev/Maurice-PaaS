@@ -1,0 +1,105 @@
+name: Release
+
+# Push a tag vX.Y.Z (see docs/releasing.md). The tag must match the version in Cargo.toml.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Check tag and changelog
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: version
+        name: Tag matches Cargo.toml, package.json files and Cargo.lock
+        env:
+          TAG: ${{ github.ref_name }}
+        run: echo "version=$(scripts/version.sh check "$TAG")" >> "$GITHUB_OUTPUT"
+      - name: CHANGELOG.md has a section for the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts/package-release.sh notes "$VERSION"
+
+  build:
+    name: Build linux-${{ matrix.arch }}
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: musl C compiler (ring and zstd are compiled from C)
+        run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
+      - name: Install protoc
+        run: scripts/install-protoc.sh "$RUNNER_TEMP/protoc" >> "$GITHUB_PATH"
+      - name: Rust toolchain and musl target
+        run: rustup toolchain install && rustup target add "${{ matrix.arch }}-unknown-linux-musl"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build the web UI (embedded into the binary)
+        run: pnpm install --frozen-lockfile && pnpm build
+      - name: Build and package
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: scripts/package-release.sh build --target "${{ matrix.arch }}-unknown-linux-musl" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: maurice-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: maurice-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Add install.sh and SHA256SUMS
+        run: |
+          cp install.sh dist/install.sh
+          scripts/package-release.sh checksums dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          scripts/package-release.sh notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          flags=()
+          # 0.x releases are pre-releases; 1.0.0 is reserved for a release proven in production.
+          case "$VERSION" in 0.*) flags+=(--prerelease) ;; *) flags+=(--latest) ;; esac
+          gh release create "$TAG" dist/* \
+            --verify-tag \
+            --title "Maurice $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${flags[@]}"
