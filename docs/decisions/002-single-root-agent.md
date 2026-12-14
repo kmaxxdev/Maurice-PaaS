@@ -1,6 +1,7 @@
 # ADR-002: One root agent with an operation whitelist
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** Still one root agent in the panel process. Its operation set grew with the features (builds from a per-project git mirror, `podman exec` in a service container for `service exec` and backups, helper and scratch containers, user timers, image and secret clean-up), all through fixed programs and validated names; there is still no host shell operation.
 - **Date:** 2026-10-22
 - **Issue:** #3
 

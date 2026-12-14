@@ -1,6 +1,7 @@
 # ADR-007: Three CLI entry points as safety tiers
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** Implemented with two differences: `maurice` asks for `--confirm` on the command line instead of an interactive prompt, and the forced tier's `--yes-i-mean-it` / `MAURICE_FORCE=1` guard applies when it applies a destructive plan. "Deploy with rollback" in the `marik` row is not built; there is no rollback command yet.
 - **Date:** 2026-10-22
 - **Issue:** —
 

@@ -1,6 +1,7 @@
 # ADR-012: Environments inside a workspace and a port block per workspace
 
 - **Status:** accepted
+- **State of the code (2026-12-14):** Implemented on 2026-11-03. Differences: the workspace edge is one per workspace on every environment network (ADR-009 notes), not one per environment. Webhook auto-apply in `dev` and promotion between environments are not built (#26, #37).
 - **Date:** 2026-11-03
 - **Issue:** #34, #35
 
