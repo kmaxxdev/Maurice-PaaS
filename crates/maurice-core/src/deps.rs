@@ -296,7 +296,8 @@ pub enum JobDecision {
 /// A job re-runs when it never succeeded, when its last run failed, or when its unit
 /// (definition and image) differs from the one that ran. The installed unit is the one
 /// written for the last run, so comparing the freshly rendered unit with it covers
-/// every change to the job, including a new image.
+/// every change to the job, including a new image (`Image=`). The container name and
+/// the version label are left out of the comparison: they only name the run.
 pub fn job_decision(
     last_run_succeeded: Option<bool>,
     rendered: &str,
@@ -306,11 +307,18 @@ pub fn job_decision(
         (None, _) => JobDecision::Run("it has never run".into()),
         (Some(false), _) => JobDecision::Run("its last run failed".into()),
         (Some(true), None) => JobDecision::Run("its unit is not installed".into()),
-        (Some(true), Some(u)) if u != rendered => {
+        (Some(true), Some(u)) if definition(u) != definition(rendered) => {
             JobDecision::Run("its definition or image changed since its last run".into())
         }
         (Some(true), Some(_)) => JobDecision::UpToDate,
     }
+}
+
+/// A unit without the lines that only name a run.
+fn definition(unit: &str) -> Vec<&str> {
+    unit.lines()
+        .filter(|l| !l.starts_with("ContainerName=") && !l.starts_with("Label=maurice.version="))
+        .collect()
 }
 
 #[cfg(test)]
@@ -541,6 +549,17 @@ mod tests {
         ));
         assert_eq!(
             job_decision(Some(true), "Image=a\n", Some("Image=a\n")),
+            JobDecision::UpToDate
+        );
+        // Only the run's name differs: same definition.
+        assert_eq!(
+            job_decision(
+                Some(true),
+                "ContainerName=dev-migrate-3\nImage=a\nLabel=maurice.version=3\n",
+                Some(
+                    "ContainerName=dev-migrate-a732268fc93d\nImage=a\nLabel=maurice.version=a732268fc93d\n"
+                ),
+            ),
             JobDecision::UpToDate
         );
     }
