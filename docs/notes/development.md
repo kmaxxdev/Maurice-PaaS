@@ -128,8 +128,13 @@ the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-
 from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
 is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
 unit, the plan and the database only ever see that name. A deploy clears a failed unit, then
-judges the outcome by the state systemd settles in (steadily active, or down for 5 s), bounded by
-the health check timing. Workspace users get `LimitMEMLOCK=infinity` on their user manager
+judges the outcome by the state systemd settles in, bounded by the health check timing: with a
+health check (`Notify=healthy`) two active readings are enough; without one the unit must stay
+active for 10 s with no automatic restart (`NRestarts`); down for 5 s or three automatic restarts
+fail it. When the check turns unhealthy, stateless containers are killed (`HealthOnFailure=kill`,
+systemd restarts them); stateful ones are stopped with their stop signal and up to 50 s for a clean
+shutdown (`HealthOnFailure=stop`, `StopTimeout=50`, `Restart=always`), so a flaky check does not
+SIGKILL a database into crash recovery. Workspace users get `LimitMEMLOCK=infinity` on their user manager
 (`/etc/systemd/system/user@<uid>.service.d/50-maurice-limits.conf`) so rootless containers can
 raise memlock. A service lives in one environment of its
 workspace (ADR-012): units are named `<env>-<service>.container`, the network is `<ws>-<env>`,

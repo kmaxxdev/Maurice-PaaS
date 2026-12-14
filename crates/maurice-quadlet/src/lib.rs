@@ -222,7 +222,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
                     .as_deref()
                     .unwrap_or(HealthTiming::DEFAULT_START_PERIOD)
             );
-            let _ = writeln!(out, "HealthOnFailure=kill");
+            let _ = writeln!(out, "HealthOnFailure={}", health_on_failure(svc.kind));
             let _ = writeln!(out, "Notify=healthy");
         }
         None => {}
@@ -233,14 +233,29 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         let _ = writeln!(out, "Exec={}", args.join(" "));
     }
 
+    if svc.kind == ServiceKind::Stateful {
+        // Room for a clean shutdown (a checkpoint) before Podman resorts to SIGKILL.
+        let _ = writeln!(out, "StopTimeout={STATEFUL_STOP_TIMEOUT_SECS}");
+    }
+
     if env == Env::Prod {
         let _ = writeln!(out, "AutoUpdate=registry");
     }
     out.push('\n');
 
     let _ = writeln!(out, "[Service]");
-    let _ = writeln!(out, "Restart=on-failure");
-    let _ = writeln!(out, "TimeoutStopSec=30");
+    match svc.kind {
+        // A health-check stop ends the container cleanly (exit 0), which
+        // `on-failure` would not restart.
+        ServiceKind::Stateful => {
+            let _ = writeln!(out, "Restart=always");
+            let _ = writeln!(out, "TimeoutStopSec={}", STATEFUL_STOP_TIMEOUT_SECS + 10);
+        }
+        ServiceKind::Stateless => {
+            let _ = writeln!(out, "Restart=on-failure");
+            let _ = writeln!(out, "TimeoutStopSec=30");
+        }
+    }
     if let Some(secs) = start_timeout_secs(svc) {
         let _ = writeln!(out, "TimeoutStartSec={secs}");
     }
@@ -264,6 +279,23 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         file_name: format!("{stem}.container"),
         content: out,
     })
+}
+
+/// Seconds Podman waits after the stop signal before killing a stateful container;
+/// systemd's own stop timeout is kept above it.
+const STATEFUL_STOP_TIMEOUT_SECS: u32 = 50;
+
+/// What Podman does when the health check turns unhealthy. `kill` (SIGKILL, then
+/// systemd's `Restart=` brings the unit back) is what Quadlet recommends and fits
+/// stateless services. For a stateful service a SIGKILL means crash recovery, and a
+/// single flaky check run was enough to trigger it on a database; `stop` sends the
+/// image's stop signal and waits `StopTimeout=` for a clean shutdown, and
+/// `Restart=always` starts it again.
+fn health_on_failure(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Stateless => "kill",
+        ServiceKind::Stateful => "stop",
+    }
 }
 
 fn kind_label(kind: ServiceKind) -> &'static str {
@@ -576,6 +608,23 @@ mod tests {
         assert!(render(&svc).contains(r#"HealthCmd={ "/bin/check" --fast; }"#));
         svc.health_cmd = Some(r#"curl -f "http://localhost/" || exit 1"#.into());
         assert!(render(&svc).contains(r#"HealthCmd=curl -f "http://localhost/" || exit 1"#));
+    }
+
+    #[test]
+    fn stateful_services_stop_cleanly_when_unhealthy() {
+        let ws = fixture();
+        let mut p = pg(&ws).clone();
+        p.health_cmd = Some("pg_isready".into());
+        let c = render(&p);
+        assert!(c.contains("HealthOnFailure=stop\n"), "{c}");
+        assert!(c.contains("StopTimeout=50\n"));
+        assert!(c.contains("Restart=always\nTimeoutStopSec=60\n"));
+        let mut svc = web(&ws).clone();
+        svc.health_cmd = Some("true".into());
+        let c = render(&svc);
+        assert!(c.contains("HealthOnFailure=kill\n"));
+        assert!(!c.contains("StopTimeout="));
+        assert!(c.contains("Restart=on-failure\nTimeoutStopSec=30\n"));
     }
 
     #[test]
