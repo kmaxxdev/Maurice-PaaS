@@ -10,11 +10,77 @@
 //! `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` for PostgreSQL;
 //! `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass` for Redis-compatible
 //! stores. Each may be a literal or a secret.
+//!
+//! `host`, `port` and `url` name the service inside the environment network. The
+//! public address comes from the service's edge route: `domain` is its one public
+//! domain and `public_url` the matching `https://` (or `http://` with TLS off) URL.
 
-use crate::{Env, EnvValue, Service, ServiceKind, Source, Workspace};
+use crate::{Env, EnvValue, Service, ServiceKind, Source, TlsMode, Visibility, Workspace};
 
 /// Fields a reference can ask for.
-pub const FIELDS: [&str; 6] = ["host", "port", "url", "user", "password", "database"];
+pub const FIELDS: [&str; 8] = [
+    "host",
+    "port",
+    "url",
+    "user",
+    "password",
+    "database",
+    "domain",
+    "public_url",
+];
+
+/// Public domains attached to a service's routes, in route order.
+pub fn public_domains(svc: &Service) -> Vec<&crate::Domain> {
+    svc.routes
+        .iter()
+        .filter(|r| r.visibility == Visibility::Public)
+        .flat_map(|r| r.domains.iter())
+        .collect()
+}
+
+/// Why a reference does not resolve, for a finding; `None` when it does.
+pub fn unresolved_reason(ws: &Workspace, env: Env, r: &str) -> Option<String> {
+    if resolve(ws, env, r).is_some() {
+        return None;
+    }
+    let Some((svc_name, field)) = crate::validate::parse_ref(r) else {
+        return Some(format!(
+            "reference '{r}' must look like {{{{service.field}}}}"
+        ));
+    };
+    let Some(svc) = ws
+        .environment(env)
+        .and_then(|e| e.services().find(|s| s.name == svc_name))
+    else {
+        return Some(format!(
+            "reference '{r}' points at unknown service '{svc_name}' in {env}"
+        ));
+    };
+    if !FIELDS.contains(&field) {
+        return Some(format!(
+            "reference '{r}' asks for '{field}'; one of {}",
+            FIELDS.join(", ")
+        ));
+    }
+    if matches!(field, "domain" | "public_url") {
+        let domains = public_domains(svc);
+        return Some(if domains.is_empty() {
+            format!("reference '{r}': '{svc_name}' has no public domain; expose it with one first")
+        } else {
+            format!(
+                "reference '{r}': '{svc_name}' has {} public domains ({}); keep the one \
+                 you mean in a variable instead",
+                domains.len(),
+                domains
+                    .iter()
+                    .map(|d| d.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        });
+    }
+    Some(format!("reference '{r}' has no value for '{svc_name}'"))
+}
 
 /// One part of a resolved value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +297,19 @@ pub fn resolve(ws: &Workspace, env: Env, r: &str) -> Option<Resolved> {
     };
     match field {
         "host" => Some(Resolved::text(svc.name.clone())),
+        "domain" | "public_url" => match public_domains(svc).as_slice() {
+            [d] if field == "domain" => Some(Resolved::text(d.name.clone())),
+            [d] => Some(Resolved::text(format!(
+                "{}://{}",
+                if d.tls == TlsMode::Off {
+                    "http"
+                } else {
+                    "https"
+                },
+                d.name
+            ))),
+            _ => None,
+        },
         "port" => port.map(|p| Resolved::text(p.to_string())),
         "user" => cred_field(creds.user, false),
         "database" => cred_field(creds.database, false),
@@ -359,7 +438,7 @@ pub fn default_health_cmd(svc: &Service) -> Option<String> {
 }
 
 /// Join adjacent text pieces so a plain value is a single piece.
-fn merge_text(pieces: Vec<Piece>) -> Vec<Piece> {
+pub(crate) fn merge_text(pieces: Vec<Piece>) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::with_capacity(pieces.len());
     for p in pieces {
         match (out.last_mut(), p) {
@@ -441,6 +520,7 @@ mod tests {
             },
             environments: vec![Environment {
                 env: Env::Dev,
+                bindings: Default::default(),
                 projects: vec![Project {
                     name: "p".into(),
                     git_repo: None,

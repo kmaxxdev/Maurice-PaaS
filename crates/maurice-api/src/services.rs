@@ -175,6 +175,13 @@ pub enum PlanPayload {
         environment: String,
         op: crate::backups::BackupOp,
     },
+    /// Rewrite the units of services a changed variable reaches, compose their template
+    /// secrets again and restart the ones that run. Rows stay as they are.
+    RefreshUnits {
+        workspace_id: Uuid,
+        environment: String,
+        services: Vec<crate::variables::RefreshService>,
+    },
 }
 
 /// Build inputs stored in the plan; the deploy key is looked up at apply time.
@@ -450,13 +457,15 @@ pub(crate) struct Loaded {
     secret_refs: HashMap<Uuid, SecretRef>,
     /// Latest version of each secret by (environment id, name); `None` = shared.
     secret_ids: HashMap<(Option<Uuid>, String), Uuid>,
+    /// Variables for templates, workspace-wide and per environment.
+    pub(crate) variables: Vec<maurice_db::VariableRow>,
 }
 
 impl Loaded {
-    fn environment(&self, name: &str) -> Option<&EnvironmentRow> {
+    pub(crate) fn environment(&self, name: &str) -> Option<&EnvironmentRow> {
         self.environments.iter().find(|e| e.name == name)
     }
-    fn environment_name(&self, id: Uuid) -> Option<&str> {
+    pub(crate) fn environment_name(&self, id: Uuid) -> Option<&str> {
         self.environments
             .iter()
             .find(|e| e.id == id)
@@ -481,17 +490,48 @@ impl Loaded {
             .or_else(|| self.secret_ids.get(&(None, name.to_string())))
             .copied()
     }
+    /// Whether a secret and a variable of this name would both be visible in some
+    /// environment (a shared one is visible in all): templates could not tell them apart.
+    pub(crate) fn name_clash(&self, environment_id: Option<Uuid>, name: &str) -> Option<&str> {
+        let overlaps =
+            |e: Option<Uuid>| e.is_none() || environment_id.is_none() || e == environment_id;
+        if self
+            .secret_ids
+            .keys()
+            .any(|(e, n)| n == name && overlaps(*e))
+        {
+            Some("secret")
+        } else if self
+            .variables
+            .iter()
+            .any(|v| v.name == name && overlaps(v.environment_id))
+        {
+            Some("variable")
+        } else {
+            None
+        }
+    }
     fn shared_secret_id(&self, name: &str) -> Option<Uuid> {
         self.secret_ids.get(&(None, name.to_string())).copied()
     }
     pub(crate) fn core(&self) -> maurice_core::Workspace {
-        model_map::workspace_to_core(
+        self.core_with_variables(&self.variables)
+    }
+    /// The model as it would be with these variables instead of the stored ones.
+    pub(crate) fn core_with_variables(
+        &self,
+        variables: &[maurice_db::VariableRow],
+    ) -> maurice_core::Workspace {
+        let mut core = model_map::workspace_to_core(
             &self.ws,
             &self.environments,
             &self.projects,
             &self.services,
             &self.secret_podman_name(),
-        )
+        );
+        let secrets: Vec<(Option<Uuid>, String)> = self.secret_ids.keys().cloned().collect();
+        model_map::apply_bindings(&mut core, &self.environments, variables, &secrets);
+        core
     }
 }
 
@@ -512,6 +552,7 @@ pub(crate) async fn load(state: &State, workspace_id: Uuid) -> Result<Loaded, Co
     let projects = state.store.list_projects(ws.id).await.map_err(internal)?;
     let services = state.store.list_services(ws.id).await.map_err(internal)?;
     let secrets = state.store.list_secrets(ws.id).await.map_err(internal)?;
+    let variables = state.store.list_variables(ws.id).await.map_err(internal)?;
     let env_name = |id: Option<Uuid>| {
         id.and_then(|id| environments.iter().find(|e| e.id == id))
             .map(|e| e.name.clone())
@@ -557,6 +598,7 @@ pub(crate) async fn load(state: &State, workspace_id: Uuid) -> Result<Loaded, Co
         services,
         secret_refs,
         secret_ids,
+        variables,
     })
 }
 
@@ -763,19 +805,38 @@ pub(crate) async fn sync_ref_secrets(
             continue;
         };
         for e in &svc.env {
-            let maurice_core::EnvValue::Ref(r) = &e.value else {
-                continue;
-            };
-            let Some(resolved) = maurice_core::refs::resolve(&core, *env, r) else {
-                continue;
+            // A sensitive template is composed the same way, into a secret of its own.
+            let (r, resolved, name) = match &e.value {
+                maurice_core::EnvValue::Ref(r) => {
+                    let Some(resolved) = maurice_core::refs::resolve(&core, *env, r) else {
+                        continue;
+                    };
+                    let Some((target, field)) = maurice_core::validate::parse_ref(r) else {
+                        continue;
+                    };
+                    (
+                        r,
+                        resolved,
+                        maurice_core::refs::ref_secret_name(*env, target, field),
+                    )
+                }
+                maurice_core::EnvValue::Template(t) => {
+                    use maurice_core::template;
+                    let cx = template::Context::env_value(&core, *env, svc_name);
+                    let Ok(resolved) = template::resolve(&cx, t) else {
+                        continue;
+                    };
+                    (
+                        t,
+                        resolved,
+                        template::template_secret_name(*env, svc_name, &e.key),
+                    )
+                }
+                _ => continue,
             };
             if resolved.plain().is_some() {
                 continue;
             }
-            let Some((target, field)) = maurice_core::validate::parse_ref(r) else {
-                continue;
-            };
-            let name = maurice_core::refs::ref_secret_name(*env, target, field);
             if written.contains(&name) {
                 continue;
             }
@@ -849,7 +910,7 @@ fn image_of(svc: &maurice_core::Service, ws_name: &str, project: &str) -> String
 /// exist, so changing e.g. a health check would take the service down until the next
 /// deploy rebuilt it. The next deploy builds and switches the image as before. Images
 /// tagged before change detection (`localhost/<ws>/<env>/<svc>:<sha>`) count as well.
-fn upsert_image(
+pub(crate) fn upsert_image(
     svc: &maurice_core::Service,
     ws_name: &str,
     project: &str,
@@ -1650,6 +1711,7 @@ impl Services for ServicesSvc {
             None => {
                 core.environments.push(maurice_core::Environment {
                     env,
+                    bindings: Default::default(),
                     projects: vec![],
                 });
                 core.environments.last_mut().expect("just pushed")
@@ -1910,6 +1972,11 @@ impl Services for ServicesSvc {
                         } else {
                             req.version.trim().to_string()
                         };
+                        // Errors resolving a template are findings of the validator above.
+                        let resolve_args = |v: maurice_core::template::BuildValues<'_>| {
+                            maurice_core::template::resolve_build_args(&core, t.env, core_svc, v)
+                                .unwrap_or_else(|_| args.clone())
+                        };
                         let planned = crate::build_plan::plan_build(
                             &self.state,
                             loaded.ws.id,
@@ -1924,7 +1991,7 @@ impl Services for ServicesSvc {
                                 rev: &rev,
                                 dockerfile,
                                 context,
-                                args,
+                                args: &resolve_args,
                                 inputs,
                                 target: target.as_deref(),
                                 force: req.force_rebuild,
@@ -2430,6 +2497,12 @@ impl Secrets for SecretsSvc {
             ),
             None => None,
         };
+        if loaded.name_clash(environment_id, req.name) == Some("variable") {
+            return Err(invalid(format!(
+                "'{}' is already a variable; templates could not tell the two apart",
+                req.name
+            )));
+        }
         let sealed = self.state.master_key.seal(req.value).map_err(internal)?;
         // Push to the host first: if podman refuses, nothing is recorded.
         self.state
@@ -2598,7 +2671,11 @@ pub struct PlansSvc {
     pub state: Arc<State>,
 }
 
-fn event(i: usize, status: apply_event::Status, detail: impl Into<String>) -> ApplyEvent {
+pub(crate) fn event(
+    i: usize,
+    status: apply_event::Status,
+    detail: impl Into<String>,
+) -> ApplyEvent {
     ApplyEvent {
         change_index: i as u32,
         status: status.into(),
@@ -3194,6 +3271,14 @@ pub(crate) async fn execute(
             crate::backups::execute_op(state, plan_id, workspace_id, &environment, op, events, by)
                 .await?;
         }
+        PlanPayload::RefreshUnits {
+            workspace_id,
+            environment,
+            services,
+        } => {
+            crate::variables::execute_refresh(state, workspace_id, &environment, services, events)
+                .await?;
+        }
         PlanPayload::DeleteService {
             workspace_id,
             environment: _,
@@ -3327,7 +3412,8 @@ impl Plans for PlansSvc {
             PlanPayload::UpsertService { environment, .. }
             | PlanPayload::DeployService { environment, .. }
             | PlanPayload::DeleteService { environment, .. }
-            | PlanPayload::EdgeChange { environment, .. } => {
+            | PlanPayload::EdgeChange { environment, .. }
+            | PlanPayload::RefreshUnits { environment, .. } => {
                 Need::apply().env_opt(CoreEnv::parse(environment))
             }
             PlanPayload::Backup { environment, .. } => {

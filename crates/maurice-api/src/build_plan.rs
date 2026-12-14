@@ -6,6 +6,7 @@
 use crate::services::{State, StoredBuild, StoredChange, StoredFinding};
 use maurice_agent::{GitRepo, UserRef};
 use maurice_core::build_input::{self, BuildDecision, BuildInputs, InputError, LastBuild};
+use maurice_core::template::BuildValues;
 use maurice_db::DeploymentRow;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -58,7 +59,9 @@ pub(crate) struct BuildRequest<'a> {
     pub rev: &'a str,
     pub dockerfile: &'a str,
     pub context: &'a str,
-    pub args: &'a BTreeMap<String, String>,
+    /// Build args with templates resolved for the given commit values (see
+    /// [`maurice_core::template::resolve_build_args`]).
+    pub args: &'a (dyn Fn(BuildValues<'_>) -> BTreeMap<String, String> + Sync),
     pub inputs: &'a [String],
     pub target: Option<&'a str>,
     pub force: bool,
@@ -179,7 +182,11 @@ pub(crate) async fn plan_build(
         .git_ls_tree(user, &git, &sha)
         .await
         .map_err(|e| error("deploy.git_failed", target.clone(), e.to_string()))?;
-    let hashed_args = build_input::args_for_hash(req.args, &sha);
+    // `SOURCE_COMMIT` follows from the hashed inputs, so it enters the hash as written.
+    let hashed_args = (req.args)(BuildValues {
+        git_sha: Some(&sha),
+        source_commit: None,
+    });
     let inputs = BuildInputs {
         dockerfile: req.dockerfile,
         context: req.context,
@@ -236,9 +243,12 @@ pub(crate) async fn plan_build(
         key_secret_name: req.key_secret_name.clone(),
         dockerfile: req.dockerfile.to_string(),
         context: req.context.to_string(),
-        args: build_input::args_for_build(req.args, &sha, &input_commit)
-            .into_iter()
-            .collect(),
+        args: (req.args)(BuildValues {
+            git_sha: Some(&sha),
+            source_commit: Some(&input_commit),
+        })
+        .into_iter()
+        .collect(),
         image,
         checkout: req.checkout.to_string(),
         mirror: req.project.to_string(),
@@ -356,7 +366,9 @@ pub(crate) async fn run_build(
 mod tests {
     use super::*;
 
-    fn req<'a>(args: &'a BTreeMap<String, String>) -> BuildRequest<'a> {
+    type Args = dyn Fn(BuildValues<'_>) -> BTreeMap<String, String> + Sync;
+
+    fn req(args: &Args) -> BuildRequest<'_> {
         BuildRequest {
             service: "api",
             project: "shop",
@@ -406,7 +418,7 @@ mod tests {
 
     #[test]
     fn plan_lines() {
-        let args = BTreeMap::new();
+        let args = |_: BuildValues<'_>| BTreeMap::new();
         let r = req(&args);
         let sha = "a732268fc93d0123456789abcdef0123456789ab";
         let img = "localhost/acme/shop/api:in-5be0c4d1e8a27f93";

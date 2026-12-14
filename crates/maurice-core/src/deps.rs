@@ -363,6 +363,7 @@ mod tests {
                 git_repo: None,
                 services,
             }],
+            bindings: Default::default(),
         }
     }
 

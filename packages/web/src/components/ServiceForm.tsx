@@ -33,7 +33,7 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
   );
   const [env, setEnv] = createSignal(
     (init?.env ?? [])
-      .map((e) => `${e.key}=${e.value.case === "secretName" ? `secret:${e.value.value}` : e.value.case ? e.value.value : ""}`)
+      .map((e) => `${e.key}=${e.value.case === "secretName" ? `secret:${e.value.value}` : e.value.case === "template" ? `template:${e.value.value}` : e.value.case ? e.value.value : ""}`)
       .join("\n"),
   );
   const [cpu, setCpu] = createSignal(init?.cpu ? String(init.cpu) : "");
@@ -70,7 +70,9 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
         const key = l.slice(0, i);
         const v = l.slice(i + 1);
         if (v.startsWith("secret:")) return { key, value: { case: "secretName" as const, value: v.slice(7) } };
-        if (v.startsWith("{{")) return { key, value: { case: "ref" as const, value: v } };
+        if (v.startsWith("template:")) return { key, value: { case: "template" as const, value: v.slice(9) } };
+        if (/^\{\{[^{}]+\}\}$/.test(v)) return { key, value: { case: "ref" as const, value: v } };
+        if (v.startsWith("{{")) return { key, value: { case: "template" as const, value: v } };
         return { key, value: { case: "literal" as const, value: v } };
       });
     const argList: Record<string, string> = {};
@@ -170,7 +172,7 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
           <textarea id="sf-ports" class="mono" style={{ "min-height": "80px" }} value={ports()} onInput={(e) => setPorts(e.currentTarget.value)} />
         </label>
         <label>
-          <span>Environment, one per line: <code>KEY=value</code>, <code>KEY={"{{"}postgres.url{"}}"}</code> (also <code>.host .port .user .password .database</code>; credentials stay secret), <code>KEY=secret:name</code></span>
+          <span>Environment, one per line: <code>KEY=value</code>, <code>KEY={"{{"}postgres.url{"}}"}</code> (also <code>.host .port .user .password .database .domain .public_url</code>; credentials stay secret), <code>KEY=secret:name</code>, <code>KEY=template:https://${"${"}API_HOST{"}"}/v1</code> (variables, secrets and references mixed with text)</span>
           <textarea id="sf-env" class="mono" style={{ "min-height": "80px" }} value={env()} onInput={(e) => setEnv(e.currentTarget.value)} />
         </label>
       </div>

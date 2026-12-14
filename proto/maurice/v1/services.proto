@@ -25,6 +25,12 @@ message EnvVar {
     string ref = 3;
     // Delivered through podman secret; only the name is ever written to disk.
     string secret_name = 4;
+    // Text mixed with ${NAME} (variable, secret or built-in; ${NAME:-default},
+    // ${NAME:?message}, $$ for a literal $) and {{service.field}} references, e.g.
+    // "https://${API_HOST}/v1". A value that touches a secret or a credential is
+    // delivered as a podman secret `tpl-<env>-<service>-<key>`, never written into the
+    // unit. Build args take the same syntax but refuse secrets.
+    string template = 5;
   }
 }
 

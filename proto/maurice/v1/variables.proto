@@ -1,0 +1,64 @@
+syntax = "proto3";
+
+package maurice.v1;
+
+import "google/protobuf/timestamp.proto";
+import "maurice/v1/common.proto";
+
+// A plain, non-secret value that templates use as ${NAME}. Shown in full: anything
+// secret belongs in Secrets.
+message Variable {
+  string id = 1;
+  string workspace_id = 2;
+  // Environment the variable belongs to; unspecified = workspace-wide. An
+  // environment's own variable overrides the workspace one of the same name.
+  Env environment = 3;
+  string name = 4;
+  // May itself be a template: a {{service.field}} reference or another ${NAME}.
+  string value = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message ListVariablesRequest {
+  string workspace_id = 1;
+}
+message ListVariablesResponse {
+  repeated Variable variables = 1;
+}
+message SetVariableRequest {
+  string workspace_id = 1;
+  // Unspecified = workspace-wide.
+  Env environment = 2;
+  // [A-Za-z_][A-Za-z0-9_]*
+  string name = 3;
+  string value = 4;
+}
+message DeleteVariableRequest {
+  string workspace_id = 1;
+  Env environment = 2;
+  string name = 3;
+}
+
+// What a change to a variable means for the services that use it. The value is stored
+// at once; units, composed secrets and containers follow only when the plans are
+// applied.
+message VariableChange {
+  // The stored variable; unset after a delete.
+  Variable variable = 1;
+  // One plan per environment whose units or composed values change: unit rewrites, and
+  // restarts of the services that run. Empty when nothing changes.
+  repeated Plan plans = 2;
+  // "<env>/<service>" of built services whose build args use the variable: their
+  // input hash changed, so their next deploy rebuilds them (and only them).
+  repeated string rebuild = 3;
+}
+
+service Variables {
+  // scope: read
+  rpc List(ListVariablesRequest) returns (ListVariablesResponse);
+  // scope: apply (in the variable's environment). Refused when a template would no
+  // longer resolve.
+  rpc Set(SetVariableRequest) returns (VariableChange);
+  // scope: apply. Refused when a template would no longer resolve.
+  rpc Delete(DeleteVariableRequest) returns (VariableChange);
+}

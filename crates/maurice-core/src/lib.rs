@@ -12,6 +12,7 @@ pub mod hardening;
 pub mod image;
 pub mod model;
 pub mod refs;
+pub mod template;
 pub mod validate;
 
 pub use model::*;

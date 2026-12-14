@@ -48,6 +48,7 @@ pub struct RenderInput<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RenderError {
     UnresolvedRef { key: String, reference: String },
+    UnresolvedTemplate { key: String, message: String },
 }
 
 impl std::fmt::Display for RenderError {
@@ -55,6 +56,9 @@ impl std::fmt::Display for RenderError {
         match self {
             RenderError::UnresolvedRef { key, reference } => {
                 write!(f, "env {key}: reference {reference} could not be resolved")
+            }
+            RenderError::UnresolvedTemplate { key, message } => {
+                write!(f, "env {key}: {message}")
             }
         }
     }
@@ -174,6 +178,20 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
             }
             EnvValue::Secret(name) => {
                 let _ = writeln!(out, "Secret={name},type=env,target={}", e.key);
+            }
+            EnvValue::Template(t) => {
+                match maurice_core::template::resolve_for_unit(ws, env, &svc.name, &e.key, t)
+                    .map_err(|err| RenderError::UnresolvedTemplate {
+                        key: e.key.clone(),
+                        message: err.to_string(),
+                    })? {
+                    RefValue::Plain(v) => {
+                        let _ = writeln!(out, "Environment={}={}", e.key, quote_env(&v));
+                    }
+                    RefValue::Secret(name) => {
+                        let _ = writeln!(out, "Secret={name},type=env,target={}", e.key);
+                    }
+                }
             }
         }
     }
@@ -624,6 +642,7 @@ mod tests {
             },
             environments: vec![Environment {
                 env: Env::Prod,
+                bindings: Default::default(),
                 projects: vec![Project {
                     name: "storefront".into(),
                     git_repo: None,
@@ -814,6 +833,60 @@ mod tests {
         let c = render(&svc);
         assert!(c.contains("Secret=ref-prod-postgres-password,type=env,target=PGPASSWORD\n"));
         assert!(!c.contains("Environment=PGPASSWORD"));
+    }
+
+    #[test]
+    fn templates_render_plain_or_as_their_own_secret() {
+        let mut ws = fixture();
+        let b = &mut ws.environments[0].bindings;
+        b.variables
+            .insert("API_HOST".into(), "api.example.test".into());
+        b.secrets
+            .insert("API_TOKEN".into(), "prod-API_TOKEN".into());
+        let mut svc = web(&ws).clone();
+        svc.env.push(EnvVar {
+            key: "API_URL".into(),
+            value: EnvValue::Template("https://${API_HOST}/v1".into()),
+        });
+        svc.env.push(EnvVar {
+            key: "AUTH".into(),
+            value: EnvValue::Template("Bearer ${API_TOKEN}".into()),
+        });
+        let input = |svc: &Service| {
+            render_container(&RenderInput {
+                workspace: &ws,
+                env: Env::Prod,
+                service: svc,
+                image: "img",
+                version: "v1",
+                resolve_ref: &resolver,
+                enabled: true,
+            })
+        };
+        let c = input(&svc).unwrap().content;
+        assert!(
+            c.contains("Environment=API_URL=https://api.example.test/v1\n"),
+            "{c}"
+        );
+        assert!(
+            c.contains("Secret=tpl-prod-web-AUTH,type=env,target=AUTH\n"),
+            "{c}"
+        );
+        assert!(
+            !c.contains("Bearer"),
+            "the secret's text never reaches the unit"
+        );
+
+        svc.env.push(EnvVar {
+            key: "MISSING".into(),
+            value: EnvValue::Template("${NOPE}".into()),
+        });
+        let e = input(&svc).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("env MISSING: ${NOPE} is not a variable"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -1581,10 +1654,12 @@ mod edge_tests {
             environments: vec![
                 Environment {
                     env: Env::Dev,
+                    bindings: Default::default(),
                     projects: vec![],
                 },
                 Environment {
                     env: Env::Prod,
+                    bindings: Default::default(),
                     projects: vec![],
                 },
             ],
