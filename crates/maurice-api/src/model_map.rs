@@ -319,7 +319,14 @@ pub fn service_to_core(
 ) -> maurice_core::Service {
     // The row holds only what the operator set; defaults are computed here, so an
     // improved default reaches existing services on their next render.
-    maurice_core::refs::with_default_health(stored_service_to_core(full, secret_name))
+    let mut svc =
+        maurice_core::refs::with_default_health(stored_service_to_core(full, secret_name));
+    // One order whatever the rows came from (a request lists them as written, the
+    // database by its collation): the same service must render the same unit bytes, or
+    // a deploy would see a change where there is none.
+    svc.ports.sort_by_key(|p| p.container_port);
+    svc.env.sort_by(|a, b| a.key.cmp(&b.key));
+    svc
 }
 
 /// The service as stored, without computed defaults.
@@ -534,6 +541,38 @@ mod tests {
             env,
             routes: vec![],
         }
+    }
+
+    #[test]
+    fn rows_in_any_order_give_the_same_service() {
+        let mut a = full(&Service {
+            name: "db".into(),
+            kind: ServiceKind::SERVICE_KIND_STATEFUL.into(),
+            source: Some(oneof::service::Source::ImageRef(
+                "postgres:18-alpine".into(),
+            )),
+            ..Default::default()
+        });
+        let var = |key: &str, value: &str| maurice_db::EnvVarRow {
+            id: Uuid::nil(),
+            service_id: Uuid::nil(),
+            key: key.into(),
+            value_kind: "literal".into(),
+            value: Some(value.into()),
+            secret_id: None,
+        };
+        a.env = vec![
+            var("POSTGRES_USER", "u"),
+            var("POSTGRES_DB", "d"),
+            var("A_B", "x"),
+        ];
+        let mut b = a.clone();
+        b.env.reverse();
+        let names = |_| None;
+        let (ca, cb) = (service_to_core(&a, &names), service_to_core(&b, &names));
+        assert_eq!(ca, cb);
+        let keys: Vec<&str> = ca.env.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys, ["A_B", "POSTGRES_DB", "POSTGRES_USER"]);
     }
 
     #[test]

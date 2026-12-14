@@ -78,6 +78,7 @@ marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan s
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads
 marik service deploy <svc-id>  &&  marik plan apply <plan-id>  # starts, waits for healthy
+marik service restart <svc-id>                           # restart now, no plan (e.g. after a secret change)
 marik service unit <svc-id>  /  marik service logs <svc-id> [--follow] [--raw]  /  marik service stats <svc-id>
 maurice service delete <svc-id>  &&  maurice plan apply <plan-id> --confirm
 marik service exec <svc> [--timeout 120] [--stdin] -- pnpm admin:create   # one-off command in the running container
@@ -153,7 +154,12 @@ entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them 
 the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-compatible stores
 from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
 is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
-unit, the plan and the database only ever see that name. A deploy clears a failed unit, then
+unit, the plan and the database only ever see that name. A deploy renders the units for the image it would run and compares them with the
+installed files: identical units of a running, healthy service mean "up to date, nothing to do"
+(no unit is written, nothing restarts, no deployment row is added); identical units of a stopped
+or unhealthy service are only started or restarted. The container name is
+`<env>-<service>-<image version>`, the version being the image tag (`in-<input hash>` for built
+images), so it changes with the image and not with every commit. A deploy clears a failed unit, then
 judges the outcome by the state systemd settles in, bounded by the health check timing: with a
 health check (`Notify=healthy`) two active readings are enough; without one the unit must stay
 active for 10 s with no automatic restart (`NRestarts`); down for 5 s or three automatic restarts

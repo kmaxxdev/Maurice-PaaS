@@ -135,6 +135,10 @@ pub enum PlanPayload {
         image: String,
         // Boxed like `UpsertService::service`; serde reads it the same.
         build: Option<Box<StoredBuild>>,
+        /// The plan found the service up to date: apply checks that it still is and
+        /// changes nothing. Plans stored before this field always deploy.
+        #[serde(default)]
+        noop: bool,
     },
     DeleteService {
         workspace_id: Uuid,
@@ -406,6 +410,10 @@ pub(crate) fn unit_diff(old: Option<&str>, new: &str) -> String {
             out.push(format!("+{l}"));
         }
     }
+    if out.is_empty() {
+        // The same lines in another order (or repeated): still a different file.
+        return "~ same lines, different order".into();
+    }
     out.join("\n")
 }
 
@@ -570,6 +578,138 @@ pub(crate) fn render_units(
     Ok(units)
 }
 
+/// Whether a service's unit carries a health check (`Notify=healthy`).
+pub(crate) fn health_checked(svc: &maurice_core::Service) -> bool {
+    !matches!(
+        svc.health_cmd.as_deref(),
+        None | Some(maurice_core::HEALTH_CMD_NONE)
+    )
+}
+
+/// A service on the host, next to the units a deploy would install.
+pub(crate) struct HostView {
+    /// Rendered units that differ from the installed files: (file name, diff).
+    pub differing: Vec<(String, String)>,
+    pub status: maurice_agent::UnitStatus,
+    /// Podman's health status, read only for a running unit with a health check.
+    pub health: Option<String>,
+}
+
+impl HostView {
+    pub fn observed(
+        &self,
+        health_checked: bool,
+        image_rebuilt: bool,
+    ) -> crate::deploy_plan::Observed<'_> {
+        crate::deploy_plan::Observed {
+            units_identical: self.differing.is_empty(),
+            active_state: &self.status.active_state,
+            health_checked,
+            health: self.health.as_deref(),
+            image_rebuilt,
+        }
+    }
+}
+
+pub(crate) async fn observe_host(
+    state: &State,
+    user: &UserRef,
+    units: &[UnitText],
+    unit: &str,
+    stem: &str,
+    health_checked: bool,
+) -> anyhow::Result<HostView> {
+    let mut differing = Vec::new();
+    for u in units {
+        let on_disk = state.agent.read_unit(user, &u.file_name).await?;
+        if on_disk.as_deref() != Some(u.content.as_str()) {
+            differing.push((
+                u.file_name.clone(),
+                unit_diff(on_disk.as_deref(), &u.content),
+            ));
+        }
+    }
+    let status = state
+        .agent
+        .unit_status(user, unit)
+        .await
+        .unwrap_or_else(|_| maurice_agent::UnitStatus {
+            unit: unit.to_string(),
+            active_state: "unknown".into(),
+            sub_state: "unknown".into(),
+            since_unix: None,
+            n_restarts: None,
+        });
+    let health = if health_checked && status.active_state == "active" {
+        state
+            .agent
+            .container_health(user, stem)
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    Ok(HostView {
+        differing,
+        status,
+        health,
+    })
+}
+
+/// The plan lines of a deploy's runtime decision.
+fn deploy_changes(
+    d: &crate::deploy_plan::Decision,
+    host: &HostView,
+    ws: &WorkspaceRow,
+    t: &Target,
+    image: &str,
+) -> Vec<StoredChange> {
+    use crate::deploy_plan::Runtime;
+    let line = |kind: &str, target: String, diff: String| StoredChange {
+        kind: kind.into(),
+        target,
+        diff,
+        destructive: false,
+    };
+    let mut out = Vec::new();
+    if d.write_units {
+        for (file, diff) in &host.differing {
+            out.push(line(
+                "write_unit",
+                format!("{}/{file}", ws.unix_user),
+                diff.clone(),
+            ));
+        }
+    }
+    match &d.runtime {
+        Runtime::UpToDate => out.push(line(
+            "unchanged",
+            format!(
+                "{}/{}: up to date, nothing to do ({} runs {image}; restart it anyway with `marik service restart {}/{}/{}`)",
+                t.env,
+                t.full.service.name,
+                t.unit,
+                ws.name,
+                t.env,
+                t.full.service.name
+            ),
+            String::new(),
+        )),
+        Runtime::Start(why) => out.push(line(
+            "start_unit",
+            format!("{} ← {image} ({why})", t.unit),
+            String::new(),
+        )),
+        Runtime::Restart(why) => out.push(line(
+            "restart_unit",
+            format!("{} ← {image} ({why})", t.unit),
+            String::new(),
+        )),
+    }
+    out
+}
+
 /// A reference inside one environment, as written into a unit: plain text, or the name
 /// of the podman secret that carries a credential-bearing value (see
 /// [`maurice_core::refs`] and [`sync_ref_secrets`]).
@@ -697,11 +837,7 @@ fn upsert_image(
     if let (maurice_core::Source::Build { .. }, Some(d)) = (&svc.source, last)
         && crate::build_plan::is_built_image_of(&d.image_digest, ws_name, &svc.name)
     {
-        let version = d
-            .git_sha
-            .as_deref()
-            .map(|s| s.get(..12).unwrap_or(s).to_string())
-            .unwrap_or_else(|| maurice_quadlet::image_version(&d.image_digest));
+        let version = maurice_quadlet::image_version(&d.image_digest);
         return (d.image_digest.clone(), version);
     }
     let image = image_of(svc, ws_name, project);
@@ -1666,13 +1802,6 @@ impl Services for ServicesSvc {
             .map(StoredFinding::from)
             .collect();
         let unit = t.unit.clone();
-        let running = self
-            .state
-            .agent
-            .unit_status(&loaded.user, &unit)
-            .await
-            .map(|s| s.active_state == "active")
-            .unwrap_or(false);
         let mut changes = Vec::new();
         let mut build = None;
         let image = match &core_svc.source {
@@ -1736,15 +1865,6 @@ impl Services for ServicesSvc {
                             Err(f) => findings.push(f),
                             Ok(pb) => {
                                 changes.extend(pb.changes);
-                                changes.push(StoredChange {
-                                    kind: "write_unit".into(),
-                                    target: format!(
-                                        "{}/{}.container (Image= and version)",
-                                        loaded.ws.unix_user, t.stem
-                                    ),
-                                    diff: String::new(),
-                                    destructive: false,
-                                });
                                 image = pb.image_ref;
                                 build = Some(Box::new(pb.stored));
                             }
@@ -1754,17 +1874,43 @@ impl Services for ServicesSvc {
                 image
             }
         };
-        changes.push(StoredChange {
-            kind: if running {
-                "restart_unit"
-            } else {
-                "start_unit"
+        let mut noop = false;
+        {
+            // Render what the deploy would install and compare it with the host.
+            match render_units(
+                &core,
+                t.env,
+                core_svc,
+                &image,
+                &maurice_quadlet::image_version(&image),
+                true,
+            ) {
+                Err(e) => findings.push(StoredFinding {
+                    severity: "error".into(),
+                    code: "deploy.render_failed".into(),
+                    message: e.message.unwrap_or_else(|| "rendering failed".into()),
+                    target: format!("service:{}", core_svc.name),
+                }),
+                Ok(units) => {
+                    let host = observe_host(
+                        &self.state,
+                        &loaded.user,
+                        &units,
+                        &unit,
+                        &t.stem,
+                        health_checked(core_svc),
+                    )
+                    .await
+                    .map_err(internal)?;
+                    let decision = crate::deploy_plan::decide(&host.observed(
+                        health_checked(core_svc),
+                        build.as_ref().is_some_and(|b| b.force),
+                    ));
+                    noop = decision.is_noop();
+                    changes.extend(deploy_changes(&decision, &host, &loaded.ws, &t, &image));
+                }
             }
-            .into(),
-            target: format!("{unit} ← {image}"),
-            diff: String::new(),
-            destructive: false,
-        });
+        }
         let payload = PlanPayload::DeployService {
             workspace_id: loaded.ws.id,
             environment: t.env.to_string(),
@@ -1772,6 +1918,7 @@ impl Services for ServicesSvc {
             unit,
             image,
             build,
+            noop,
         };
         Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, findings).await?)
     }
@@ -2472,6 +2619,7 @@ pub(crate) async fn execute(
             unit,
             image,
             build,
+            noop,
         } => {
             let ws = state
                 .store
@@ -2482,6 +2630,54 @@ pub(crate) async fn execute(
                 name: ws.unix_user.clone(),
                 uid: ws.uid as u32,
             };
+            if noop {
+                // Nothing to do, as the plan said, provided that is still true. No
+                // deployment row: none was started, and the current one stays current.
+                let loaded = load(state, workspace_id)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                let core = loaded.core();
+                let row = loaded
+                    .services
+                    .iter()
+                    .find(|s| s.service.id == service_id)
+                    .ok_or_else(|| anyhow::anyhow!("service vanished"))?;
+                let env = CoreEnv::parse(&row.environment)
+                    .ok_or_else(|| anyhow::anyhow!("unknown environment '{}'", row.environment))?;
+                let svc = core
+                    .environment(env)
+                    .and_then(|e| e.services().find(|s| s.name == row.service.name))
+                    .ok_or_else(|| anyhow::anyhow!("service vanished"))?;
+                let units = render_units(
+                    &core,
+                    env,
+                    svc,
+                    &image,
+                    &maurice_quadlet::image_version(&image),
+                    true,
+                )
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                let stem = maurice_quadlet::unit_stem(env, &svc.name);
+                let host =
+                    observe_host(state, &user, &units, &unit, &stem, health_checked(svc)).await?;
+                let d = crate::deploy_plan::decide(&host.observed(health_checked(svc), false));
+                anyhow::ensure!(
+                    d.is_noop(),
+                    "{unit} changed since this plan was made ({}); make a new plan",
+                    match &d.runtime {
+                        _ if d.write_units => "its unit differs".to_string(),
+                        crate::deploy_plan::Runtime::Start(why)
+                        | crate::deploy_plan::Runtime::Restart(why) => why.clone(),
+                        crate::deploy_plan::Runtime::UpToDate => String::new(),
+                    }
+                );
+                events.push(event(
+                    0,
+                    DONE,
+                    format!("{unit} is up to date, nothing to do; it keeps running {image}"),
+                ));
+                return Ok(());
+            }
             let mut image = image;
             let mut git_sha = None;
             let mut built = None;
@@ -2518,10 +2714,8 @@ pub(crate) async fn execute(
                     .environment(env)
                     .and_then(|e| e.services().find(|s| s.name == row.service.name))
                     .ok_or_else(|| anyhow::anyhow!("service vanished"))?;
-                let version = git_sha
-                    .as_deref()
-                    .map(|s| s.get(..12).unwrap_or(s).to_string())
-                    .unwrap_or_else(|| maurice_quadlet::image_version(&image));
+                // The container is named after the image (see `image_version`).
+                let version = maurice_quadlet::image_version(&image);
                 let units = render_units(&core, env, svc, &image, &version, true)
                     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
                 settle = crate::settle::SettleConfig::for_health(match svc.health_cmd.as_deref() {
@@ -2536,16 +2730,26 @@ pub(crate) async fn execute(
                         format!("reference secrets: {}", names.join(", ")),
                     ));
                 }
+                // Only what differs is written; a unit that is already right stays
+                // untouched (a start-only deploy writes nothing).
+                let mut written = 0;
                 for u in &units {
+                    let on_disk = state.agent.read_unit(&user, &u.file_name).await?;
+                    if on_disk.as_deref() == Some(u.content.as_str()) {
+                        continue;
+                    }
                     events.push(event(idx, STARTED, format!("writing {}", u.file_name)));
                     state
                         .agent
                         .write_unit(&user, &u.file_name, &u.content)
                         .await?;
                     events.push(event(idx, DONE, u.file_name.clone()));
+                    written += 1;
                 }
-                state.agent.daemon_reload(&user).await?;
-                idx += 1;
+                if written > 0 {
+                    state.agent.daemon_reload(&user).await?;
+                    idx += 1;
+                }
             }
             // The edge carves directly published ports out of its ranges; make sure it
             // has let go of this service's ports before the service binds them.
@@ -2952,7 +3156,8 @@ mod tests {
         );
         let (image, version) = upsert_image(&svc, "shop", "web", Some(&d));
         assert_eq!(image, "localhost/shop/web/api:in-5be0c4d1e8a27f93");
-        assert_eq!(version, "a732268fc93d");
+        // The container is named after the image, not the commit that was deployed.
+        assert_eq!(version, "in-5be0c4d1e8a27f93");
 
         // A deployment of another image (renamed service) does not count.
         let other = deployment("localhost/shop/dev/web:a732268fc93d", None);

@@ -1415,6 +1415,7 @@ pub(crate) async fn execute_op(
                     unit,
                     image,
                     build: None,
+                    noop: false,
                 },
                 events,
             ))

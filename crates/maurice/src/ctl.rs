@@ -94,6 +94,8 @@ pub enum ServiceCommand {
     },
     /// Plan starting (or restarting) a service from its units. A built service builds
     /// only when its inputs changed and reuses an existing image for the same inputs.
+    /// A service that already runs, healthy, with the same image and unit is left
+    /// alone ("up to date, nothing to do"); `service restart` restarts it anyway.
     Deploy {
         id: String,
         /// Branch, tag or commit to build (pinned to a commit in the plan); default: the
