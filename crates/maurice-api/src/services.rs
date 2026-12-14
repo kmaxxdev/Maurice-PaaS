@@ -643,6 +643,24 @@ pub(crate) fn health_checked(svc: &maurice_core::Service) -> bool {
     )
 }
 
+/// Why a deploy of `svc` runs even when its unit is unchanged and up (see
+/// [`crate::deploy_plan::Observed::must_run`]).
+pub(crate) fn must_run(
+    svc: &maurice_core::Service,
+    steps: &[crate::deploy_deps::DependencyStep],
+) -> Option<&'static str> {
+    if svc.kind == maurice_core::ServiceKind::Job {
+        Some("it is a job: every deploy runs it")
+    } else if steps
+        .iter()
+        .any(|s| matches!(s, crate::deploy_deps::DependencyStep::RunJob { .. }))
+    {
+        Some("job steps run first")
+    } else {
+        None
+    }
+}
+
 /// A service on the host, next to the units a deploy would install.
 pub(crate) struct HostView {
     /// Rendered units that differ from the installed files: (file name, diff).
@@ -653,17 +671,19 @@ pub(crate) struct HostView {
 }
 
 impl HostView {
-    pub fn observed(
-        &self,
+    pub fn observed<'a>(
+        &'a self,
         health_checked: bool,
         image_rebuilt: bool,
-    ) -> crate::deploy_plan::Observed<'_> {
+        must_run: Option<&'a str>,
+    ) -> crate::deploy_plan::Observed<'a> {
         crate::deploy_plan::Observed {
             units_identical: self.differing.is_empty(),
             active_state: &self.status.active_state,
             health_checked,
             health: self.health.as_deref(),
             image_rebuilt,
+            must_run,
         }
     }
 }
@@ -2053,6 +2073,7 @@ impl Services for ServicesSvc {
                     let decision = crate::deploy_plan::decide(&host.observed(
                         health_checked(core_svc),
                         build.as_ref().is_some_and(|b| b.force),
+                        must_run(core_svc, &deps.steps),
                     ));
                     noop = decision.is_noop();
                     runtime_lines = Some(deploy_changes(
@@ -3020,7 +3041,11 @@ pub(crate) async fn execute(
                 let stem = maurice_quadlet::unit_stem(env, &svc.name);
                 let host =
                     observe_host(state, &user, &units, &unit, &stem, health_checked(svc)).await?;
-                let d = crate::deploy_plan::decide(&host.observed(health_checked(svc), false));
+                let d = crate::deploy_plan::decide(&host.observed(
+                    health_checked(svc),
+                    false,
+                    must_run(svc, &dependencies),
+                ));
                 anyhow::ensure!(
                     d.is_noop(),
                     "{unit} changed since this plan was made ({}); make a new plan",

@@ -67,11 +67,10 @@ fn stronger(a: DependencyCondition, b: DependencyCondition) -> DependencyConditi
     if rank(b) > rank(a) { b } else { a }
 }
 
-/// The version label a deployment ran under, as the deploy renders it.
-fn deployed_version(git_sha: Option<&str>, image: &str) -> String {
-    git_sha
-        .map(|s| s.get(..12).unwrap_or(s).to_string())
-        .unwrap_or_else(|| maurice_quadlet::image_version(image))
+/// The version label a deployment ran under, as the deploy renders it: the container
+/// is named after the image, whatever commit built it (see `image_version`).
+fn deployed_version(image: &str) -> String {
+    maurice_quadlet::image_version(image)
 }
 
 fn error(code: &str, target: String, message: String) -> StoredFinding {
@@ -168,7 +167,7 @@ pub(crate) async fn plan(
                     {
                         Some(d) => (
                             d.image_digest.clone(),
-                            deployed_version(d.git_sha.as_deref(), &d.image_digest),
+                            deployed_version(&d.image_digest),
                             d.git_sha.clone(),
                         ),
                         None => {
@@ -516,10 +515,11 @@ mod tests {
 
     #[test]
     fn version_follows_the_deployment() {
+        // A built job keeps the name its image gives it, not the commit's.
         assert_eq!(
-            deployed_version(Some("a732268fc93d0123"), "localhost/x/y/api:in-1"),
-            "a732268fc93d"
+            deployed_version("localhost/x/y/api:in-5be0c4d1e8a27f93"),
+            "in-5be0c4d1e8a27f93"
         );
-        assert_eq!(deployed_version(None, "docker.io/library/alpine:3"), "3");
+        assert_eq!(deployed_version("docker.io/library/alpine:3"), "3");
     }
 }
