@@ -201,7 +201,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         }
         Some(cmd) => {
             let h = &svc.health;
-            let _ = writeln!(out, "HealthCmd={}", escape_exec(cmd));
+            let _ = writeln!(out, "HealthCmd={}", health_cmd_value(cmd));
             let _ = writeln!(
                 out,
                 "HealthInterval={}",
@@ -314,6 +314,20 @@ fn start_timeout_secs(svc: &Service) -> Option<u64> {
 /// container as written.
 fn escape_exec(v: &str) -> String {
     v.replace('%', "%%").replace('$', "$$")
+}
+
+/// `HealthCmd=` value. Quadlet trims double quotes at both ends of the value, so
+/// `pg_isready -d "$DB"` would reach Podman as `pg_isready -d "$DB` and every check
+/// would fail as a shell syntax error. Podman runs the command with `/bin/sh -c`, so
+/// such a command is wrapped in a `{ …; }` group, which keeps its meaning and exit
+/// status and no longer starts or ends with a quote.
+fn health_cmd_value(cmd: &str) -> String {
+    let cmd = escape_exec(cmd);
+    if cmd.starts_with('"') || cmd.ends_with('"') {
+        format!("{{ {cmd}; }}")
+    } else {
+        cmd
+    }
 }
 
 /// One `Exec=` argument: escaped for systemd, double-quoted when it has spaces or quotes
@@ -548,6 +562,20 @@ mod tests {
             "Exec=dragonfly --logtostderr --cluster_mode=emulated \"--motd=hello world\" \"a\\\"b\" \"\"\n"
         ));
         assert!(c.contains("Ulimit=memlock=-1:-1\nUlimit=nofile=65536:65536\n"));
+    }
+
+    #[test]
+    fn health_cmd_with_quotes_at_the_ends_survives_quadlet() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.health_cmd = Some(r#"pg_isready -U "$POSTGRES_USER" -d "$DB""#.into());
+        assert!(
+            render(&svc).contains(r#"HealthCmd={ pg_isready -U "$$POSTGRES_USER" -d "$$DB"; }"#)
+        );
+        svc.health_cmd = Some(r#""/bin/check" --fast"#.into());
+        assert!(render(&svc).contains(r#"HealthCmd={ "/bin/check" --fast; }"#));
+        svc.health_cmd = Some(r#"curl -f "http://localhost/" || exit 1"#.into());
+        assert!(render(&svc).contains(r#"HealthCmd=curl -f "http://localhost/" || exit 1"#));
     }
 
     #[test]
