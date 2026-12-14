@@ -306,6 +306,16 @@ pub fn service_to_core(
     full: &ServiceFull,
     secret_name: &dyn Fn(Uuid) -> Option<String>,
 ) -> maurice_core::Service {
+    // The row holds only what the operator set; defaults are computed here, so an
+    // improved default reaches existing services on their next render.
+    maurice_core::refs::with_default_health(stored_service_to_core(full, secret_name))
+}
+
+/// The service as stored, without computed defaults.
+fn stored_service_to_core(
+    full: &ServiceFull,
+    secret_name: &dyn Fn(Uuid) -> Option<String>,
+) -> maurice_core::Service {
     let s = &full.service;
     maurice_core::Service {
         name: s.name.clone(),
@@ -545,6 +555,36 @@ mod tests {
         assert_eq!(back.health_timeout, "");
         assert_eq!(back.command, svc.command);
         assert_eq!(back.ulimits, ["memlock=-1:-1"]);
+    }
+
+    #[test]
+    fn health_default_is_computed_not_stored() {
+        let svc = Service {
+            name: "db".into(),
+            kind: ServiceKind::SERVICE_KIND_STATEFUL.into(),
+            source: Some(oneof::service::Source::ImageRef(
+                "docker.io/library/postgres:18-alpine".into(),
+            )),
+            ..Default::default()
+        };
+        let f = full(&svc);
+        assert_eq!(
+            f.service.health_cmd, None,
+            "the row keeps the operator's choice"
+        );
+        let core = service_to_core(&f, &|_| None);
+        assert_eq!(
+            core.health_cmd.as_deref(),
+            Some(maurice_core::refs::LEGACY_PG_HEALTH_CMD),
+            "the unit gets the current default"
+        );
+        assert_eq!(service_to_proto(&f, &|_| None).health_cmd, "");
+        assert!(maurice_core::refs::is_legacy_default_health_cmd(
+            "pg_isready -U postgres"
+        ));
+        assert!(!maurice_core::refs::is_legacy_default_health_cmd(
+            "pg_isready -U app"
+        ));
     }
 
     #[test]

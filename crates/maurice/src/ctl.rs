@@ -79,8 +79,10 @@ pub enum ServiceCommand {
         workspace: String,
         #[arg(long, short = 'f')]
         file: std::path::PathBuf,
-        #[arg(long, default_value = "default")]
-        project: String,
+        /// Project of the service: `default` for a new service, unchanged for an
+        /// existing one when omitted; a different project moves the service.
+        #[arg(long)]
+        project: Option<String>,
         /// Environment to place the service in (required for a new service).
         #[arg(long)]
         env: Option<String>,
@@ -1043,7 +1045,10 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 None => Env::ENV_UNSPECIFIED.into(),
             };
             let workspace_id = names.workspace(&workspace).await?;
-            let project = names.project(&workspace_id, &project).await?;
+            let project = match project {
+                Some(p) => names.project(&workspace_id, &p).await?,
+                None => String::new(),
+            };
             let p = client
                 .plan_upsert(PlanUpsertServiceRequest {
                     workspace_id,
@@ -1180,7 +1185,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 .set(SetSecretRequest {
                     workspace_id,
                     name: name.clone(),
-                    value: value.into(),
+                    value,
                     environment,
                     ..Default::default()
                 })

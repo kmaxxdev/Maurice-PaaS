@@ -658,7 +658,8 @@ export type PlanUpsertServiceRequest = Message<"maurice.v1.PlanUpsertServiceRequ
   workspaceId: string;
 
   /**
-   * Project is created on first use.
+   * Project is created on first use. Empty: `default` for a new service, unchanged for
+   * an existing one; another project moves an existing service there.
    *
    * @generated from field: string project = 2;
    */

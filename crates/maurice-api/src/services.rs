@@ -263,6 +263,7 @@ fn change_kind(kind: &str) -> planned_change::Kind {
         "unpublish_port" => planned_change::Kind::KIND_UNPUBLISH_PORT,
         "set_secret" => planned_change::Kind::KIND_SET_SECRET,
         "build_image" => planned_change::Kind::KIND_BUILD_IMAGE,
+        "move_service" => planned_change::Kind::KIND_MOVE_SERVICE,
         _ => planned_change::Kind::KIND_UNSPECIFIED,
     }
 }
@@ -636,6 +637,33 @@ fn image_of(svc: &maurice_core::Service, ws_name: &str, env: CoreEnv) -> String 
             format!("{}:pending", build_image_name(ws_name, env, &svc.name))
         }
     }
+}
+
+/// Image and version label an upsert renders. A built service that has been
+/// deployed keeps the image of its last deployment: the placeholder tag would point
+/// the unit (and the edge, which routes by container name) at an image that does not
+/// exist, so changing e.g. a health check would take the service down until the next
+/// deploy rebuilt it. The next deploy builds and switches the image as before.
+fn upsert_image(
+    svc: &maurice_core::Service,
+    ws_name: &str,
+    env: CoreEnv,
+    last: Option<&DeploymentRow>,
+) -> (String, String) {
+    if let (maurice_core::Source::Build { .. }, Some(d)) = (&svc.source, last) {
+        let prefix = format!("{}:", build_image_name(ws_name, env, &svc.name));
+        if d.image_digest.starts_with(&prefix) {
+            let version = d
+                .git_sha
+                .as_deref()
+                .map(|s| s.get(..12).unwrap_or(s).to_string())
+                .unwrap_or_else(|| maurice_quadlet::image_version(&d.image_digest));
+            return (d.image_digest.clone(), version);
+        }
+    }
+    let image = image_of(svc, ws_name, env);
+    let version = maurice_quadlet::image_version(&image);
+    (image, version)
 }
 
 /// Image name (without tag) for a service built from a Dockerfile.
@@ -1289,12 +1317,12 @@ impl Services for ServicesSvc {
         let Some(svc) = owned.service.into_option() else {
             return Err(invalid("service is required"));
         };
-        let project_name = if req.project.is_empty() {
-            "default".to_string()
-        } else {
-            req.project.to_string()
-        };
-        if !maurice_core::validate::is_dns_label(&project_name) {
+        // Empty: keep an existing service's project, `default` for a new one.
+        let requested_project = (!req.project.is_empty()).then(|| req.project.to_string());
+        if requested_project
+            .as_deref()
+            .is_some_and(|p| !maurice_core::validate::is_dns_label(p))
+        {
             return Err(invalid("project must be a DNS label"));
         }
         // Environment: the request, the definition, or the one an existing service of
@@ -1337,9 +1365,18 @@ impl Services for ServicesSvc {
             .iter()
             .find(|s| s.service.name == svc.name && s.service.environment_id == environment_id);
         let service_id = existing.map(|s| s.service.id).unwrap_or_else(Uuid::now_v7);
+        let project_name = requested_project
+            .clone()
+            .or_else(|| existing.map(|s| s.project.name.clone()))
+            .unwrap_or_else(|| "default".to_string());
+        // A different project for an existing service moves it there (units, volumes and
+        // data stay: they are named after the environment and the service).
+        let moved_from = existing
+            .filter(|s| s.project.name != project_name)
+            .map(|s| s.project.name.clone());
         let project_id = match existing {
-            Some(s) => s.project.id,
-            None => loaded
+            Some(s) if moved_from.is_none() => s.project.id,
+            _ => loaded
                 .projects
                 .iter()
                 .find(|p| p.name == project_name)
@@ -1358,10 +1395,16 @@ impl Services for ServicesSvc {
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
         }
-        // No health command given (or the old fixed PostgreSQL default, which a client
-        // round-trips from an earlier upsert): the default for well-known images.
-        let defaulted = row.health_cmd.is_none()
-            || row.health_cmd.as_deref() == Some(maurice_core::refs::LEGACY_PG_HEALTH_CMD);
+        // Store only what the operator set: the default for well-known images is
+        // computed at render time. A value equal to a default that older versions
+        // stored (a client may round-trip it) counts as unset.
+        if row
+            .health_cmd
+            .as_deref()
+            .is_some_and(maurice_core::refs::is_legacy_default_health_cmd)
+        {
+            row.health_cmd = None;
+        }
 
         // Validate the workspace as it would be after the change.
         let mut core = loaded.core();
@@ -1380,11 +1423,7 @@ impl Services for ServicesSvc {
             env: env_vars.clone(),
             routes: existing.map(|e| e.routes.clone()).unwrap_or_default(),
         };
-        let mut core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
-        if defaulted {
-            row.health_cmd = maurice_core::refs::default_health_cmd(&core_svc);
-            core_svc.health_cmd = row.health_cmd.clone();
-        }
+        let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
         let core_env_model = match core.environments.iter_mut().find(|e| e.env == env) {
             Some(e) => e,
             None => {
@@ -1461,11 +1500,20 @@ impl Services for ServicesSvc {
         }
 
         // Render and diff against disk.
-        let image = image_of(&core_svc, &core.name, env);
         let stem = maurice_quadlet::unit_stem(env, &row.name);
         let unit = format!("{stem}.service");
+        let last_deployment = match existing {
+            Some(e) => self
+                .state
+                .store
+                .latest_deployment(e.service.id)
+                .await
+                .map_err(internal)?,
+            None => None,
+        };
+        let (image, version) = upsert_image(&core_svc, &core.name, env, last_deployment.as_ref());
         let deployed = match existing {
-            Some(e) => {
+            Some(_) => {
                 let active = self
                     .state
                     .agent
@@ -1473,27 +1521,13 @@ impl Services for ServicesSvc {
                     .await
                     .map(|s| s.active_state == "active")
                     .unwrap_or(false);
-                active
-                    || self
-                        .state
-                        .store
-                        .latest_deployment(e.service.id)
-                        .await
-                        .map_err(internal)?
-                        .is_some()
+                active || last_deployment.is_some()
             }
             None => false,
         };
         // With validation errors the plan cannot be applied anyway; an unresolved
         // reference is then reported as a finding, not as a request error.
-        let units = match render_units(
-            &core,
-            env,
-            &core_svc,
-            &image,
-            &maurice_quadlet::image_version(&image),
-            deployed,
-        ) {
+        let units = match render_units(&core, env, &core_svc, &image, &version, deployed) {
             Ok(units) => units,
             Err(_) if findings.iter().any(|f| f.severity == "error") => vec![],
             Err(e) => return Err(e),
@@ -1516,6 +1550,14 @@ impl Services for ServicesSvc {
                 });
             }
         }
+        if let Some(from) = &moved_from {
+            changes.push(StoredChange {
+                kind: "move_service".into(),
+                target: format!("{}: project {from} → {project_name}", row.name),
+                diff: String::new(),
+                destructive: false,
+            });
+        }
         let running = existing.is_some()
             && self
                 .state
@@ -1524,7 +1566,7 @@ impl Services for ServicesSvc {
                 .await
                 .map(|s| s.active_state == "active")
                 .unwrap_or(false);
-        if running && !changes.is_empty() {
+        if running && changes.iter().any(|c| c.kind == "write_unit") {
             changes.push(StoredChange {
                 kind: "restart_unit".into(),
                 target: unit.clone(),
@@ -1550,7 +1592,12 @@ impl Services for ServicesSvc {
             ports,
             env: env_vars,
             units,
-            running_unit: running.then_some(unit),
+            // Restart only what the plan shows: a definition-only change (or a move to
+            // another project) leaves the running container alone.
+            running_unit: changes
+                .iter()
+                .any(|c| c.kind == "restart_unit")
+                .then_some(unit),
         };
         Response::ok(store_plan(&self.state, &p, wid, payload, changes, findings).await?)
     }
@@ -2481,7 +2528,7 @@ async fn execute(
             events.push(event(
                 idx,
                 STARTED,
-                format!("starting {unit} (waits for healthy)"),
+                format!("starting {unit} ({})", settle.waits_for()),
             ));
             // Judge the deployment by the state systemd settles in, not by the start job
             // alone: a unit that was failed or auto-restarting can fail its job and come
@@ -2520,10 +2567,10 @@ async fn execute(
             }
             anyhow::ensure!(
                 ok,
-                "{unit} is {} ({}) after waiting {}s{}",
+                "{unit} is {} ({}): {}{}",
                 after.active_state,
                 after.sub_state,
-                settle.timeout.as_secs(),
+                outcome.reason.as_deref().unwrap_or("not healthy"),
                 outcome
                     .job_error
                     .as_deref()
@@ -2759,5 +2806,70 @@ impl Plans for PlansSvc {
         } else {
             Err(not_found("plan", req.id))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upsert_image;
+    use maurice_core::{Env as CoreEnv, HealthTiming, Resources, Service, ServiceKind, Source};
+    use maurice_db::DeploymentRow;
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    fn built(name: &str) -> Service {
+        Service {
+            name: name.into(),
+            kind: ServiceKind::Stateless,
+            source: Source::Build {
+                dockerfile: "Dockerfile".into(),
+                context: ".".into(),
+                args: Default::default(),
+            },
+            ports: vec![],
+            env: vec![],
+            volumes: vec![],
+            resources: Resources::default(),
+            isolated: false,
+            health_cmd: None,
+            health: HealthTiming::default(),
+            command: vec![],
+            ulimits: vec![],
+            routes: vec![],
+        }
+    }
+
+    fn deployment(image: &str, sha: Option<&str>) -> DeploymentRow {
+        DeploymentRow {
+            id: Uuid::nil(),
+            service_id: Uuid::nil(),
+            plan_id: Uuid::nil(),
+            image_digest: image.into(),
+            git_sha: sha.map(Into::into),
+            status: "healthy".into(),
+            started_at: OffsetDateTime::UNIX_EPOCH,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn upsert_of_a_deployed_built_service_keeps_its_image() {
+        let svc = built("api");
+        let (image, version) = upsert_image(&svc, "shop", CoreEnv::Dev, None);
+        assert_eq!(image, "localhost/shop/dev/api:pending");
+        assert_eq!(version, "pending");
+
+        let d = deployment(
+            "localhost/shop/dev/api:a732268fc93d",
+            Some("a732268fc93d0123456789abcdef0123456789ab"),
+        );
+        let (image, version) = upsert_image(&svc, "shop", CoreEnv::Dev, Some(&d));
+        assert_eq!(image, "localhost/shop/dev/api:a732268fc93d");
+        assert_eq!(version, "a732268fc93d");
+
+        // A deployment of another image (renamed service) does not count.
+        let other = deployment("localhost/shop/dev/web:a732268fc93d", None);
+        let (image, _) = upsert_image(&svc, "shop", CoreEnv::Dev, Some(&other));
+        assert_eq!(image, "localhost/shop/dev/api:pending");
     }
 }

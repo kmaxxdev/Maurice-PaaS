@@ -116,7 +116,13 @@ without a per-user alias file. Re-run `host prepare` on an existing host to get 
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
 `literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
 default for postgres / redis-like images, `none` = off; the PostgreSQL default is
-`pg_isready -U $POSTGRES_USER [-d $POSTGRES_DB]`, read from the container's env when the service sets them), `healthInterval`, `healthTimeout`,
+`pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}"` when the service sets
+`POSTGRES_USER` (literal or secret, read from the container's env at check time), else
+`pg_isready -U postgres`; for Redis-compatible images it is `[ "$(redis-cli ping)" = PONG ]`,
+authenticating with `REDISCLI_AUTH="$REDIS_PASSWORD"` (or `VALKEY_PASSWORD`, `DFLY_requirepass`)
+from the container's env when the service sets one; defaults are computed when the unit is rendered, the service row
+stores only what the operator set, so improved defaults reach existing services on their next
+apply), `healthInterval`, `healthTimeout`,
 `healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
 entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them with
 `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`,
@@ -126,8 +132,13 @@ the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-
 from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
 is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
 unit, the plan and the database only ever see that name. A deploy clears a failed unit, then
-judges the outcome by the state systemd settles in (steadily active, or down for 5 s), bounded by
-the health check timing. Workspace users get `LimitMEMLOCK=infinity` on their user manager
+judges the outcome by the state systemd settles in, bounded by the health check timing: with a
+health check (`Notify=healthy`) two active readings are enough; without one the unit must stay
+active for 10 s with no automatic restart (`NRestarts`); down for 5 s or three automatic restarts
+fail it. When the check turns unhealthy, stateless containers are killed (`HealthOnFailure=kill`,
+systemd restarts them); stateful ones are stopped with their stop signal and up to 50 s for a clean
+shutdown (`HealthOnFailure=stop`, `StopTimeout=50`, `Restart=always`), so a flaky check does not
+SIGKILL a database into crash recovery. Workspace users get `LimitMEMLOCK=infinity` on their user manager
 (`/etc/systemd/system/user@<uid>.service.d/50-maurice-limits.conf`) so rootless containers can
 raise memlock. A service lives in one environment of its
 workspace (ADR-012): units are named `<env>-<service>.container`, the network is `<ws>-<env>`,

@@ -17,6 +17,7 @@ const kindLabel: Record<number, string> = {
   [PlannedChange_Kind.UNPUBLISH_PORT]: "unpublish port",
   [PlannedChange_Kind.SET_SECRET]: "set secret",
   [PlannedChange_Kind.BUILD_IMAGE]: "build image",
+  [PlannedChange_Kind.MOVE_SERVICE]: "move service",
 };
 
 const sevClass: Record<number, string> = { [Severity.ERROR]: "danger", [Severity.WARNING]: "warn", [Severity.INFO]: "accent" };

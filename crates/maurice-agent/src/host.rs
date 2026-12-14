@@ -165,6 +165,24 @@ impl HostAgent {
             .map(str::to_string))
     }
 
+    /// `LimitMEMLOCK=` matching the container's memlock rlimit, if it sets one.
+    async fn container_memlock(&self, user: &UserRef, container: &str) -> Result<Option<String>> {
+        let out = self
+            .run_as_user_with_stdin(
+                user,
+                &[
+                    "podman",
+                    "inspect",
+                    "--format",
+                    "{{range .HostConfig.Ulimits}}{{.Name}}={{.Soft}}:{{.Hard}} {{end}}",
+                    container,
+                ],
+                b"",
+            )
+            .await?;
+        Ok(memlock_property(&out))
+    }
+
     /// `systemctl --user` of another user, as root, through systemd's own
     /// machine switch. This is the documented way to drive a user manager
     /// without a login session.
@@ -908,7 +926,7 @@ impl Agent for HostAgent {
                 &[
                     "show",
                     "-p",
-                    "ActiveState,SubState,ActiveEnterTimestamp",
+                    "ActiveState,SubState,ActiveEnterTimestamp,NRestarts",
                     unit,
                 ],
             )
@@ -918,6 +936,7 @@ impl Agent for HostAgent {
             active_state: String::new(),
             sub_state: String::new(),
             since_unix: None,
+            n_restarts: None,
         };
         for line in out.lines() {
             if let Some((k, v)) = line.split_once('=') {
@@ -925,6 +944,7 @@ impl Agent for HostAgent {
                     "ActiveState" => status.active_state = v.into(),
                     "SubState" => status.sub_state = v.into(),
                     "ActiveEnterTimestamp" => status.since_unix = parse_systemd_timestamp(v),
+                    "NRestarts" => status.n_restarts = v.parse().ok(),
                     _ => {}
                 }
             }
@@ -990,6 +1010,10 @@ impl Agent for HostAgent {
             )));
         };
         crate::validate_container_name(&container)?;
+        // `podman exec` applies the container's rlimits to the new process; one above
+        // the caller's own hard limit fails (`setrlimit RLIMIT_MEMLOCK: Operation not
+        // permitted`). Give the transient unit the container's memlock limit.
+        let memlock = self.container_memlock(user, &container).await?;
         let secs = timeout.as_secs().max(1);
         // systemd stops the transient unit at the limit even if this process goes away;
         // the local timeout is a backstop a little later.
@@ -1002,7 +1026,10 @@ impl Agent for HostAgent {
         args.push(&container);
         args.extend(command.iter().map(String::as_str));
         let started = std::time::Instant::now();
-        let flags = ["-p", max.as_str()];
+        let mut flags = vec!["-p", max.as_str()];
+        if let Some(m) = &memlock {
+            flags.extend(["-p", m.as_str()]);
+        }
         let run = self.run_as_user_output(user, &flags, &args, stdin);
         let out = match tokio::time::timeout(std::time::Duration::from_secs(secs + 5), run).await {
             Ok(out) => out?,
@@ -1143,9 +1170,39 @@ fn unsafe_geteuid() -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// `LimitMEMLOCK=soft:hard` from `podman inspect` ulimits (`RLIMIT_MEMLOCK=-1:-1 …`);
+/// `-1` is unlimited.
+fn memlock_property(ulimits: &str) -> Option<String> {
+    let v = ulimits
+        .split_whitespace()
+        .find_map(|u| u.strip_prefix("RLIMIT_MEMLOCK="))?;
+    let (soft, hard) = v.split_once(':')?;
+    let limit = |x: &str| -> Option<String> {
+        if x == "-1" || x == u64::MAX.to_string() {
+            return Some("infinity".into());
+        }
+        x.parse::<u64>().ok().map(|n| n.to_string())
+    };
+    Some(format!("LimitMEMLOCK={}:{}", limit(soft)?, limit(hard)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memlock_limit_for_exec() {
+        assert_eq!(
+            memlock_property("RLIMIT_MEMLOCK=-1:-1 RLIMIT_NOFILE=524288:524288 ").as_deref(),
+            Some("LimitMEMLOCK=infinity:infinity")
+        );
+        assert_eq!(
+            memlock_property("RLIMIT_MEMLOCK=65536:18446744073709551615").as_deref(),
+            Some("LimitMEMLOCK=65536:infinity")
+        );
+        assert_eq!(memlock_property("RLIMIT_NOFILE=524288:524288 "), None);
+        assert_eq!(memlock_property("RLIMIT_MEMLOCK=x:1"), None);
+    }
 
     #[test]
     fn user_names() {

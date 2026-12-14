@@ -201,7 +201,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         }
         Some(cmd) => {
             let h = &svc.health;
-            let _ = writeln!(out, "HealthCmd={}", escape_exec(cmd));
+            let _ = writeln!(out, "HealthCmd={}", health_cmd_value(cmd));
             let _ = writeln!(
                 out,
                 "HealthInterval={}",
@@ -222,7 +222,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
                     .as_deref()
                     .unwrap_or(HealthTiming::DEFAULT_START_PERIOD)
             );
-            let _ = writeln!(out, "HealthOnFailure=kill");
+            let _ = writeln!(out, "HealthOnFailure={}", health_on_failure(svc.kind));
             let _ = writeln!(out, "Notify=healthy");
         }
         None => {}
@@ -233,14 +233,29 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         let _ = writeln!(out, "Exec={}", args.join(" "));
     }
 
+    if svc.kind == ServiceKind::Stateful {
+        // Room for a clean shutdown (a checkpoint) before Podman resorts to SIGKILL.
+        let _ = writeln!(out, "StopTimeout={STATEFUL_STOP_TIMEOUT_SECS}");
+    }
+
     if env == Env::Prod {
         let _ = writeln!(out, "AutoUpdate=registry");
     }
     out.push('\n');
 
     let _ = writeln!(out, "[Service]");
-    let _ = writeln!(out, "Restart=on-failure");
-    let _ = writeln!(out, "TimeoutStopSec=30");
+    match svc.kind {
+        // A health-check stop ends the container cleanly (exit 0), which
+        // `on-failure` would not restart.
+        ServiceKind::Stateful => {
+            let _ = writeln!(out, "Restart=always");
+            let _ = writeln!(out, "TimeoutStopSec={}", STATEFUL_STOP_TIMEOUT_SECS + 10);
+        }
+        ServiceKind::Stateless => {
+            let _ = writeln!(out, "Restart=on-failure");
+            let _ = writeln!(out, "TimeoutStopSec=30");
+        }
+    }
     if let Some(secs) = start_timeout_secs(svc) {
         let _ = writeln!(out, "TimeoutStartSec={secs}");
     }
@@ -264,6 +279,23 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         file_name: format!("{stem}.container"),
         content: out,
     })
+}
+
+/// Seconds Podman waits after the stop signal before killing a stateful container;
+/// systemd's own stop timeout is kept above it.
+const STATEFUL_STOP_TIMEOUT_SECS: u32 = 50;
+
+/// What Podman does when the health check turns unhealthy. `kill` (SIGKILL, then
+/// systemd's `Restart=` brings the unit back) is what Quadlet recommends and fits
+/// stateless services. For a stateful service a SIGKILL means crash recovery, and a
+/// single flaky check run was enough to trigger it on a database; `stop` sends the
+/// image's stop signal and waits `StopTimeout=` for a clean shutdown, and
+/// `Restart=always` starts it again.
+fn health_on_failure(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Stateless => "kill",
+        ServiceKind::Stateful => "stop",
+    }
 }
 
 fn kind_label(kind: ServiceKind) -> &'static str {
@@ -314,6 +346,20 @@ fn start_timeout_secs(svc: &Service) -> Option<u64> {
 /// container as written.
 fn escape_exec(v: &str) -> String {
     v.replace('%', "%%").replace('$', "$$")
+}
+
+/// `HealthCmd=` value. Quadlet trims double quotes at both ends of the value, so
+/// `pg_isready -d "$DB"` would reach Podman as `pg_isready -d "$DB` and every check
+/// would fail as a shell syntax error. Podman runs the command with `/bin/sh -c`, so
+/// such a command is wrapped in a `{ …; }` group, which keeps its meaning and exit
+/// status and no longer starts or ends with a quote.
+fn health_cmd_value(cmd: &str) -> String {
+    let cmd = escape_exec(cmd);
+    if cmd.starts_with('"') || cmd.ends_with('"') {
+        format!("{{ {cmd}; }}")
+    } else {
+        cmd
+    }
 }
 
 /// One `Exec=` argument: escaped for systemd, double-quoted when it has spaces or quotes
@@ -551,6 +597,59 @@ mod tests {
     }
 
     #[test]
+    fn health_cmd_with_quotes_at_the_ends_survives_quadlet() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.health_cmd = Some(r#"pg_isready -U "$POSTGRES_USER" -d "$DB""#.into());
+        assert!(
+            render(&svc).contains(r#"HealthCmd={ pg_isready -U "$$POSTGRES_USER" -d "$$DB"; }"#)
+        );
+        svc.health_cmd = Some(r#""/bin/check" --fast"#.into());
+        assert!(render(&svc).contains(r#"HealthCmd={ "/bin/check" --fast; }"#));
+        svc.health_cmd = Some(r#"curl -f "http://localhost/" || exit 1"#.into());
+        assert!(render(&svc).contains(r#"HealthCmd=curl -f "http://localhost/" || exit 1"#));
+    }
+
+    #[test]
+    fn stateful_services_stop_cleanly_when_unhealthy() {
+        let ws = fixture();
+        let mut p = pg(&ws).clone();
+        p.health_cmd = Some("pg_isready".into());
+        let c = render(&p);
+        assert!(c.contains("HealthOnFailure=stop\n"), "{c}");
+        assert!(c.contains("StopTimeout=50\n"));
+        assert!(c.contains("Restart=always\nTimeoutStopSec=60\n"));
+        let mut svc = web(&ws).clone();
+        svc.health_cmd = Some("true".into());
+        let c = render(&svc);
+        assert!(c.contains("HealthOnFailure=kill\n"));
+        assert!(!c.contains("StopTimeout="));
+        assert!(c.contains("Restart=on-failure\nTimeoutStopSec=30\n"));
+    }
+
+    #[test]
+    fn redis_default_check_renders_for_systemd() {
+        let ws = fixture();
+        let mut svc = pg(&ws).clone();
+        svc.source = Source::Image {
+            reference: "docker.io/valkey/valkey:8".into(),
+        };
+        svc.env = vec![EnvVar {
+            key: "VALKEY_PASSWORD".into(),
+            value: EnvValue::Secret("vk".into()),
+        }];
+        svc.health_cmd = maurice_core::refs::default_health_cmd(&svc);
+        let c = render(&svc);
+        assert!(
+            c.contains(
+                "HealthCmd=[ \"$$(REDISCLI_AUTH=\"$$VALKEY_PASSWORD\" redis-cli ping)\" = PONG ]\n"
+            ),
+            "{c}"
+        );
+        assert!(!c.contains("Environment=REDISCLI_AUTH"));
+    }
+
+    #[test]
     fn health_check_can_be_disabled() {
         let ws = fixture();
         let mut svc = web(&ws).clone();
@@ -575,7 +674,9 @@ mod tests {
         });
         svc.health_cmd = maurice_core::refs::default_health_cmd(&svc);
         let c = render(&svc);
-        assert!(c.contains("HealthCmd=pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB\n"));
+        assert!(c.contains(
+            "HealthCmd={ pg_isready -U \"$$POSTGRES_USER\" -d \"$${POSTGRES_DB:-$$POSTGRES_USER}\"; }\n"
+        ));
         assert!(c.contains("Secret=pg_user,type=env,target=POSTGRES_USER\n"));
         assert!(c.contains("Notify=healthy\n"));
     }

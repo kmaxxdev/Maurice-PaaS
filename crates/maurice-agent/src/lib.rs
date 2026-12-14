@@ -54,6 +54,9 @@ pub struct UnitStatus {
     /// systemd SubState: running, dead, exited, ...
     pub sub_state: String,
     pub since_unix: Option<u64>,
+    /// systemd NRestarts: automatic restarts since the unit was last started by hand.
+    #[serde(default)]
+    pub n_restarts: Option<u32>,
 }
 
 /// The whole privileged surface of Maurice.
@@ -430,6 +433,7 @@ impl Agent for DryRunAgent {
             active_state: "inactive".into(),
             sub_state: "dead".into(),
             since_unix: None,
+            n_restarts: None,
         })
     }
     async fn reset_failed(&self, user: &UserRef, unit: &str) -> Result<()> {

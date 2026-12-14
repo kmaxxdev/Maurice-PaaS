@@ -281,9 +281,34 @@ pub fn resolve(ws: &Workspace, env: Env, r: &str) -> Option<Resolved> {
     }
 }
 
-/// The default health check that was stored for PostgreSQL images before the check
-/// followed `POSTGRES_USER`; an upsert treats it as "no command given".
+/// The default health check for PostgreSQL images without their own role.
 pub const LEGACY_PG_HEALTH_CMD: &str = "pg_isready -U postgres";
+
+/// Health commands that earlier versions wrote into the service row as the default
+/// (the default is now computed when the unit is rendered, so it follows Maurice's
+/// improvements). A stored value equal to one of these was not chosen by the operator
+/// and counts as "no command given"; migration 0004 clears them in existing rows.
+pub const LEGACY_DEFAULT_HEALTH_CMDS: &[&str] = &[
+    LEGACY_PG_HEALTH_CMD,
+    "pg_isready -U $POSTGRES_USER",
+    "pg_isready -U $POSTGRES_USER -d $POSTGRES_DB",
+    r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#,
+    "redis-cli ping",
+];
+
+/// Whether a stored health command is one of the old defaults.
+pub fn is_legacy_default_health_cmd(cmd: &str) -> bool {
+    LEGACY_DEFAULT_HEALTH_CMDS.contains(&cmd.trim())
+}
+
+/// The service with its health command filled in from [`default_health_cmd`] when the
+/// operator set none; what validation, rendering and the deploy see.
+pub fn with_default_health(mut svc: Service) -> Service {
+    if svc.health_cmd.is_none() {
+        svc.health_cmd = default_health_cmd(&svc);
+    }
+    svc
+}
 
 /// Health check for well-known images when the service names none, so `Notify=healthy`
 /// works out of the box. PostgreSQL checks as the service's own role and database:
@@ -305,21 +330,27 @@ pub fn default_health_cmd(svc: &Service) -> Option<String> {
         .iter()
         .any(|n| reference.contains(n))
     {
-        let mut cmd = String::from("pg_isready -U ");
-        cmd.push_str(if declared(PG_USER) {
-            "$POSTGRES_USER"
+        // Quoted so odd values survive the shell; `${POSTGRES_DB:-…}` covers a
+        // database variable that is declared but empty at run time. The renderer wraps
+        // a command that ends in a quote so Quadlet does not strip it.
+        Some(if declared(PG_USER) {
+            r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#.into()
+        } else if declared(PG_DB) {
+            r#"pg_isready -U postgres -d "${POSTGRES_DB:-postgres}""#.into()
         } else {
-            "postgres"
-        });
-        if declared(PG_DB) {
-            cmd.push_str(" -d $POSTGRES_DB");
-        }
-        Some(cmd)
+            "pg_isready -U postgres".into()
+        })
     } else if ["dragonfly", "valkey", "redis"]
         .iter()
         .any(|n| reference.contains(n))
     {
-        Some("redis-cli ping".into())
+        // `redis-cli ping` exits 0 on any reply, `NOAUTH` included: compare the reply.
+        // With a password variable the CLI authenticates from the container's own env
+        // (`REDISCLI_AUTH`), so the secret never reaches the unit.
+        Some(match REDIS_PASSWORDS.iter().find(|k| declared(k)) {
+            Some(k) => format!(r#"[ "$(REDISCLI_AUTH="${k}" redis-cli ping)" = PONG ]"#),
+            None => r#"[ "$(redis-cli ping)" = PONG ]"#.into(),
+        })
     } else {
         None
     }
@@ -643,7 +674,7 @@ mod tests {
         );
         assert_eq!(
             default_health_cmd(&pg(vec![("POSTGRES_USER", lit("app"))])).as_deref(),
-            Some("pg_isready -U $POSTGRES_USER")
+            Some(r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#)
         );
         assert_eq!(
             default_health_cmd(&pg(vec![
@@ -651,7 +682,7 @@ mod tests {
                 ("POSTGRES_DB", lit("shop")),
             ]))
             .as_deref(),
-            Some("pg_isready -U $POSTGRES_USER -d $POSTGRES_DB")
+            Some(r#"pg_isready -U "$POSTGRES_USER" -d "${POSTGRES_DB:-$POSTGRES_USER}""#)
         );
         // An empty literal means the image default.
         assert_eq!(
@@ -665,7 +696,21 @@ mod tests {
             6379,
             vec![],
         );
-        assert_eq!(default_health_cmd(&df).as_deref(), Some("redis-cli ping"));
+        assert_eq!(
+            default_health_cmd(&df).as_deref(),
+            Some(r#"[ "$(redis-cli ping)" = PONG ]"#)
+        );
+        let df_auth = svc(
+            "cache",
+            "docker.dragonflydb.io/dragonflydb/dragonfly",
+            ServiceKind::Stateful,
+            6379,
+            vec![("DFLY_requirepass", sec("dev-df_password"))],
+        );
+        assert_eq!(
+            default_health_cmd(&df_auth).as_deref(),
+            Some(r#"[ "$(REDISCLI_AUTH="$DFLY_requirepass" redis-cli ping)" = PONG ]"#)
+        );
         let web = svc(
             "web",
             "docker.io/library/caddy:2",
