@@ -319,6 +319,8 @@ async fn selftest(
                         command: vec![],
                         ulimits: vec![],
                         routes: vec![],
+                        depends_on: vec![],
+                        hardening: maurice_core::Hardening::default(),
                     }],
                 }],
             }],

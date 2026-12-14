@@ -9,6 +9,7 @@ pub mod auth;
 pub mod backups;
 mod build_plan;
 pub mod crypto;
+mod deploy_deps;
 pub mod edge;
 pub mod exec;
 pub mod model_map;

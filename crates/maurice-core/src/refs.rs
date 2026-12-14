@@ -304,7 +304,9 @@ pub fn is_legacy_default_health_cmd(cmd: &str) -> bool {
 /// The service with its health command filled in from [`default_health_cmd`] when the
 /// operator set none; what validation, rendering and the deploy see.
 pub fn with_default_health(mut svc: Service) -> Service {
-    if svc.health_cmd.is_none() {
+    // A job is judged by its exit code; a `psql` migration on a postgres image must
+    // not inherit `pg_isready`.
+    if svc.health_cmd.is_none() && svc.kind != ServiceKind::Job {
         svc.health_cmd = default_health_cmd(&svc);
     }
     svc
@@ -419,6 +421,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: Hardening::default(),
         }
     }
 

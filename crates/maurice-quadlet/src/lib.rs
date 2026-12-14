@@ -129,6 +129,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         kind_label(svc.kind)
     );
     // No explicit Requires/After for the network: Quadlet derives them from `Network=`.
+    render_dependencies(&mut out, ws, env, svc);
     out.push('\n');
 
     let _ = writeln!(out, "[Container]");
@@ -193,6 +194,7 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
     for u in &svc.ulimits {
         let _ = writeln!(out, "Ulimit={u}");
     }
+    render_hardening(&mut out, &svc.hardening);
 
     let health = svc.health_cmd.as_deref();
     match health {
@@ -233,7 +235,10 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         let _ = writeln!(out, "Exec={}", args.join(" "));
     }
 
-    if svc.kind == ServiceKind::Stateful {
+    let grace = stop_grace_secs(svc);
+    if let Some(secs) = grace {
+        let _ = writeln!(out, "StopTimeout={secs}");
+    } else if svc.kind == ServiceKind::Stateful {
         // Room for a clean shutdown (a checkpoint) before Podman resorts to SIGKILL.
         let _ = writeln!(out, "StopTimeout={STATEFUL_STOP_TIMEOUT_SECS}");
     }
@@ -249,14 +254,29 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
         // `on-failure` would not restart.
         ServiceKind::Stateful => {
             let _ = writeln!(out, "Restart=always");
-            let _ = writeln!(out, "TimeoutStopSec={}", STATEFUL_STOP_TIMEOUT_SECS + 10);
+            let _ = writeln!(
+                out,
+                "TimeoutStopSec={}",
+                grace.unwrap_or(STATEFUL_STOP_TIMEOUT_SECS) + 10
+            );
         }
         ServiceKind::Stateless => {
             let _ = writeln!(out, "Restart=on-failure");
-            let _ = writeln!(out, "TimeoutStopSec=30");
+            let _ = writeln!(out, "TimeoutStopSec={}", grace.map_or(30, |g| g + 10));
+        }
+        // Quadlet allows `Type=oneshot` for a container instead of its default `notify`:
+        // the start job lasts until the container exits, and `RemainAfterExit=` keeps a
+        // successful run `active (exited)` instead of `inactive (dead)`, so a finished
+        // job does not read as down. A failed run leaves the unit `failed`.
+        ServiceKind::Job => {
+            let _ = writeln!(out, "Type=oneshot");
+            let _ = writeln!(out, "RemainAfterExit=yes");
+            let _ = writeln!(out, "Restart=no");
+            let _ = writeln!(out, "TimeoutStartSec={JOB_TIMEOUT_SECS}");
+            let _ = writeln!(out, "TimeoutStopSec={}", grace.map_or(30, |g| g + 10));
         }
     }
-    if let Some(secs) = start_timeout_secs(svc) {
+    if let Some(secs) = start_timeout_secs(svc).filter(|_| svc.kind != ServiceKind::Job) {
         let _ = writeln!(out, "TimeoutStartSec={secs}");
     }
     if let Some(cpu) = svc.resources.cpu {
@@ -270,7 +290,8 @@ pub fn render_container(input: &RenderInput<'_>) -> Result<Unit, RenderError> {
     }
     out.push('\n');
 
-    if input.enabled {
+    // A job runs as a deploy step, never at boot.
+    if input.enabled && svc.kind != ServiceKind::Job {
         let _ = writeln!(out, "[Install]");
         let _ = writeln!(out, "WantedBy=default.target");
     }
@@ -293,7 +314,7 @@ const STATEFUL_STOP_TIMEOUT_SECS: u32 = 50;
 /// `Restart=always` starts it again.
 fn health_on_failure(kind: ServiceKind) -> &'static str {
     match kind {
-        ServiceKind::Stateless => "kill",
+        ServiceKind::Stateless | ServiceKind::Job => "kill",
         ServiceKind::Stateful => "stop",
     }
 }
@@ -302,7 +323,88 @@ fn kind_label(kind: ServiceKind) -> &'static str {
     match kind {
         ServiceKind::Stateless => "stateless",
         ServiceKind::Stateful => "stateful",
+        ServiceKind::Job => "job",
     }
+}
+
+/// Longest a job may run before systemd stops it and the deploy fails.
+pub const JOB_TIMEOUT_SECS: u32 = 1800;
+
+/// `depends_on` as unit ordering. `Wants=` pulls the dependency in when this unit
+/// starts (at boot, or a manual start) and `After=` waits until it has finished
+/// starting, which with `Notify=healthy` means its first passing health check. Neither
+/// propagates a stop or restart, so a redeploy of the dependency leaves its dependents
+/// running; `Requires=`/`BindsTo=` would restart them. A job is only ordered after
+/// (`After=`), never pulled in: it runs as a deploy step, not on every boot. Dependencies
+/// on unknown services are skipped (the validator refuses them).
+fn render_dependencies(out: &mut String, ws: &Workspace, env: Env, svc: &Service) {
+    let known = ws.environment(env);
+    for d in &svc.depends_on {
+        let Some(dep) = known.and_then(|e| e.services().find(|s| s.name == d.service)) else {
+            continue;
+        };
+        let unit = format!("{}.service", unit_stem(env, &dep.name));
+        if dep.kind != ServiceKind::Job {
+            let _ = writeln!(out, "Wants={unit}");
+        }
+        let _ = writeln!(out, "After={unit}");
+    }
+}
+
+/// Hardening as Quadlet keys; nothing for the defaults. Every field has a key of its
+/// own in Podman 5 (`ReadOnly=`, `Tmpfs=`, `DropCapability=`, `AddCapability=`,
+/// `NoNewPrivileges=`, `ShmSize=`, `RunInit=`, `User=`, `Group=`), so nothing needs
+/// `PodmanArgs=`. The stop grace period is `StopTimeout=`, written with the stop
+/// settings.
+fn render_hardening(out: &mut String, h: &maurice_core::Hardening) {
+    if h.read_only {
+        let _ = writeln!(out, "ReadOnly=true");
+    }
+    for t in &h.tmpfs {
+        let _ = writeln!(out, "Tmpfs={t}");
+    }
+    for c in &h.cap_drop {
+        let _ = writeln!(
+            out,
+            "DropCapability={}",
+            maurice_core::hardening::capability_key(c)
+        );
+    }
+    for c in &h.cap_add {
+        let _ = writeln!(
+            out,
+            "AddCapability={}",
+            maurice_core::hardening::capability_key(c)
+        );
+    }
+    if h.no_new_privileges {
+        let _ = writeln!(out, "NoNewPrivileges=true");
+    }
+    if let Some(v) = &h.shm_size {
+        let _ = writeln!(out, "ShmSize={v}");
+    }
+    if h.init {
+        let _ = writeln!(out, "RunInit=true");
+    }
+    if let Some((user, group)) = h
+        .user
+        .as_deref()
+        .and_then(maurice_core::hardening::parse_user)
+    {
+        let _ = writeln!(out, "User={user}");
+        if let Some(g) = group {
+            let _ = writeln!(out, "Group={g}");
+        }
+    }
+}
+
+/// The service's own stop grace period, in seconds.
+fn stop_grace_secs(svc: &Service) -> Option<u32> {
+    svc.hardening
+        .stop_grace_period
+        .as_deref()
+        .and_then(maurice_core::hardening::stop_grace_secs)
+        .map(|s| s.min(u64::from(u32::MAX)) as u32)
 }
 
 fn volume_stem(env: Env, service: &Service, source: &str) -> String {
@@ -462,6 +564,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: Hardening::default(),
         };
         let pg = Service {
             name: "postgres".into(),
@@ -489,6 +593,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: Hardening::default(),
         };
         Workspace {
             name: "shop".into(),
@@ -847,6 +953,165 @@ mod tests {
         assert_eq!(
             image_version("registry/web@sha256:abcdef0123456789aa"),
             "abcdef012345"
+        );
+    }
+
+    #[test]
+    fn dependencies_order_without_tying_lifecycles() {
+        let mut ws = fixture();
+        let mut migrate = web(&ws).clone();
+        migrate.name = "migrate".into();
+        migrate.kind = ServiceKind::Job;
+        migrate.health_cmd = None;
+        migrate.ports.clear();
+        let mut svc = web(&ws).clone();
+        svc.depends_on = vec![
+            Dependency {
+                service: "postgres".into(),
+                condition: DependencyCondition::Healthy,
+            },
+            Dependency {
+                service: "migrate".into(),
+                condition: DependencyCondition::Completed,
+            },
+            Dependency {
+                service: "gone".into(),
+                condition: DependencyCondition::Started,
+            },
+        ];
+        ws.environments[0].projects[0].services.push(migrate);
+        let c = render_container(&RenderInput {
+            workspace: &ws,
+            env: Env::Prod,
+            service: &svc,
+            image: "img",
+            version: "v1",
+            resolve_ref: &resolver,
+            enabled: true,
+        })
+        .unwrap()
+        .content;
+        assert!(
+            c.contains(
+                "Description=web in shop/prod (stateless)\n\
+                 Wants=prod-postgres.service\n\
+                 After=prod-postgres.service\n\
+                 After=prod-migrate.service\n\n[Container]"
+            ),
+            "{c}"
+        );
+        assert!(
+            !c.contains("Wants=prod-migrate"),
+            "a job is never pulled in"
+        );
+        assert!(!c.contains("gone"), "unknown dependencies are skipped");
+        for key in ["Requires=", "BindsTo=", "PartOf="] {
+            assert!(!c.contains(key), "{key} would restart dependents");
+        }
+    }
+
+    #[test]
+    fn job_is_a_oneshot_without_install() {
+        let ws = fixture();
+        let mut job = web(&ws).clone();
+        job.name = "migrate".into();
+        job.kind = ServiceKind::Job;
+        job.health_cmd = None;
+        job.ports.clear();
+        job.command = vec!["pnpm".into(), "migrate".into()];
+        let c = render(&job);
+        assert!(c.contains("Description=migrate in shop/prod (job)\n"));
+        assert!(c.contains(
+            "[Service]\nType=oneshot\nRemainAfterExit=yes\nRestart=no\nTimeoutStartSec=1800\nTimeoutStopSec=30\n"
+        ), "{c}");
+        assert!(!c.contains("[Install]"), "a job never starts at boot");
+        assert!(!c.contains("Notify=healthy"));
+        assert!(c.contains("Exec=pnpm migrate\n"));
+    }
+
+    #[test]
+    fn hardening_uses_quadlet_keys() {
+        let ws = fixture();
+        let mut svc = web(&ws).clone();
+        svc.hardening = Hardening {
+            read_only: true,
+            tmpfs: vec!["/tmp".into(), "/cache:size=64m,mode=1777".into()],
+            cap_drop: vec!["all".into()],
+            cap_add: vec!["cap_net_bind_service".into()],
+            no_new_privileges: true,
+            shm_size: Some("256m".into()),
+            init: true,
+            stop_grace_period: Some("1m30s".into()),
+            user: Some("1000:1000".into()),
+        };
+        svc.ulimits = vec!["nofile=1024:2048".into()];
+        let c = render(&svc);
+        assert!(
+            c.contains(
+                "Ulimit=nofile=1024:2048\n\
+                 ReadOnly=true\n\
+                 Tmpfs=/tmp\n\
+                 Tmpfs=/cache:size=64m,mode=1777\n\
+                 DropCapability=all\n\
+                 AddCapability=NET_BIND_SERVICE\n\
+                 NoNewPrivileges=true\n\
+                 ShmSize=256m\n\
+                 RunInit=true\n\
+                 User=1000\n\
+                 Group=1000\n"
+            ),
+            "{c}"
+        );
+        assert!(c.contains("StopTimeout=90\n"));
+        assert!(c.contains("Restart=on-failure\nTimeoutStopSec=100\n"));
+        assert!(!c.contains("PodmanArgs="));
+        assert!(!c.contains("\nInit="), "Quadlet's key is RunInit=");
+        // A stateful service's grace period replaces the 50 s default.
+        let mut p = pg(&ws).clone();
+        p.hardening.stop_grace_period = Some("2m".into());
+        let c = render(&p);
+        assert!(c.contains("StopTimeout=120\n") && !c.contains("StopTimeout=50"));
+        assert!(c.contains("Restart=always\nTimeoutStopSec=130\n"));
+        // A user without a group renders no Group=.
+        svc.hardening = Hardening {
+            user: Some("app".into()),
+            ..Hardening::default()
+        };
+        let c = render(&svc);
+        assert!(c.contains("User=app\n") && !c.contains("Group="));
+    }
+
+    #[test]
+    fn several_named_volumes() {
+        let ws = fixture();
+        let mut p = pg(&ws).clone();
+        p.volumes.push(Volume {
+            source: "wal".into(),
+            target: "/var/lib/postgresql/wal".into(),
+            read_only: false,
+        });
+        p.volumes.push(Volume {
+            source: "seed".into(),
+            target: "/seed".into(),
+            read_only: true,
+        });
+        let c = render(&p);
+        assert!(c.contains(
+            "Volume=prod-postgres-data.volume:/var/lib/postgresql/data:Z\n\
+             Volume=prod-postgres-wal.volume:/var/lib/postgresql/wal:Z\n\
+             Volume=prod-postgres-seed.volume:/seed:Z,ro\n"
+        ));
+        let units: Vec<String> = render_volumes(Env::Prod, &p)
+            .into_iter()
+            .map(|u| u.file_name)
+            .collect();
+        assert_eq!(
+            units,
+            [
+                "prod-postgres-data.volume",
+                "prod-postgres-wal.volume",
+                "prod-postgres-seed.volume"
+            ]
         );
     }
 
