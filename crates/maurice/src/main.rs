@@ -5,6 +5,7 @@
 
 mod ctl;
 mod host;
+mod resolve;
 mod tier;
 
 use clap::{Parser, Subcommand};

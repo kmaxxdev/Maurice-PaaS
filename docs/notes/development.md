@@ -65,6 +65,10 @@ maurice workspace delete <id> --purge     # destructive plan
 maurice plan apply <plan-id> --confirm    # marik refuses this one
 ```
 
+Every argument that names a workspace, service or project takes the id or the name. A service is
+`<service>`, `<workspace>/<service>`, `<env>/<service>` or `<workspace>/<env>/<service>`; the CLI
+says which candidates match when a name is ambiguous (`marik service logs shop/prod/web`).
+
 Services and secrets:
 
 ```

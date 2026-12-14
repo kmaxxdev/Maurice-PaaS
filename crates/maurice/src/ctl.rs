@@ -2,6 +2,7 @@
 //! `marik` and `maurice` do for day-to-day work; `host` commands bypass the
 //! panel and are for the host itself.
 
+use crate::resolve::Resolver;
 use crate::tier::Tier;
 use clap::Subcommand;
 use connectrpc::client::{ClientConfig, HttpClient};
@@ -376,7 +377,7 @@ fn save_token(token: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Client configuration: the stored token as a bearer and the tier for the audit log.
-fn config(server: &str, tier: Tier) -> anyhow::Result<ClientConfig> {
+pub(crate) fn config(server: &str, tier: Tier) -> anyhow::Result<ClientConfig> {
     let mut headers = http::HeaderMap::new();
     if let Some(t) = stored_token() {
         headers.insert(http::header::AUTHORIZATION, format!("Bearer {t}").parse()?);
@@ -399,11 +400,12 @@ fn parse_tls(s: &str) -> anyhow::Result<TlsMode> {
 
 pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = EdgeClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         RouteCommand::List { workspace } => {
             let resp = client
                 .list_routes(ListRoutesRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -447,7 +449,7 @@ pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Resul
         RouteCommand::Status { workspace } => {
             let s = client
                 .get_edge_status(GetEdgeStatusRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -474,7 +476,7 @@ pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Resul
         } => {
             let p = client
                 .plan_expose(PlanExposeRequest {
-                    service_id: service,
+                    service_id: names.service(&service).await?,
                     container_port: port,
                     visibility: if internal {
                         Visibility::VISIBILITY_INTERNAL
@@ -608,7 +610,7 @@ fn parse_env(s: &str) -> anyhow::Result<Env> {
     }
 }
 
-fn env_label(e: Option<Env>) -> &'static str {
+pub(crate) fn env_label(e: Option<Env>) -> &'static str {
     match e {
         Some(Env::ENV_DEV) => "dev",
         Some(Env::ENV_STAGING) => "staging",
@@ -698,6 +700,7 @@ fn print_plan(p: &Plan) {
 
 pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = WorkspacesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         WorkspaceCommand::List => {
             let resp = client
@@ -731,7 +734,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Get { id } => {
             let w = client
                 .get(GetWorkspaceRequest {
-                    id,
+                    id: names.workspace(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -761,7 +764,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Ports { id } => {
             let p = client
                 .get_ports(GetPortsRequest {
-                    workspace_id: id,
+                    workspace_id: names.workspace(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -790,7 +793,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::AddEnv { id, env } => {
             let p = client
                 .plan_add_environment(PlanAddEnvironmentRequest {
-                    workspace_id: id,
+                    workspace_id: names.workspace(&id).await?,
                     environment: parse_env(&env)?.into(),
                     ..Default::default()
                 })
@@ -801,7 +804,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Delete { id, purge } => {
             let p = client
                 .plan_delete(PlanDeleteWorkspaceRequest {
-                    id,
+                    id: names.workspace(&id).await?,
                     purge,
                     ..Default::default()
                 })
@@ -880,6 +883,7 @@ pub async fn plan(cmd: PlanCommand, server: &str, tier: Tier) -> anyhow::Result<
 
 pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = ServicesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         ServiceCommand::List { workspace, env } => {
             let environment = match env {
@@ -888,7 +892,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
             };
             let resp = client
                 .list(ListServicesRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     environment,
                     ..Default::default()
                 })
@@ -934,7 +938,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Get { id } => {
             let s = client
                 .get(GetServiceRequest {
-                    id,
+                    id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -944,7 +948,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Unit { id } => {
             let u = client
                 .get_unit(GetUnitRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -967,7 +971,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Stats { id, count } => {
             let mut stream = client
                 .stats(StatsRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
@@ -1004,7 +1008,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         } => {
             let mut stream = client
                 .logs(LogsRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     tail,
                     follow,
                     ..Default::default()
@@ -1038,9 +1042,11 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
             };
+            let workspace_id = names.workspace(&workspace).await?;
+            let project = names.project(&workspace_id, &project).await?;
             let p = client
                 .plan_upsert(PlanUpsertServiceRequest {
-                    workspace_id: workspace,
+                    workspace_id,
                     project,
                     service: svc.into(),
                     environment,
@@ -1053,7 +1059,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Deploy { id } => {
             let p = client
                 .plan_deploy(PlanDeployRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1063,7 +1069,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Delete { id, purge_volumes } => {
             let p = client
                 .plan_delete(PlanDeleteServiceRequest {
-                    id,
+                    id: names.service(&id).await?,
                     purge_volumes,
                     ..Default::default()
                 })
@@ -1074,7 +1080,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Restart { id } => {
             client
                 .restart(RestartRequest {
-                    service_id: id.clone(),
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
@@ -1093,7 +1099,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
             }
             let r = client
                 .exec(ExecRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     command,
                     stdin: input.into(),
                     timeout_secs: timeout,
@@ -1121,7 +1127,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Stop { id } => {
             client
                 .stop(StopRequest {
-                    service_id: id.clone(),
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
@@ -1133,11 +1139,12 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
 
 pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = SecretsClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         SecretCommand::List { workspace } => {
             let resp = client
                 .list(ListSecretsRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1162,6 +1169,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
             };
+            let workspace_id = names.workspace(&workspace).await?;
             use std::io::Read;
             let mut value = Vec::new();
             std::io::stdin().read_to_end(&mut value)?;
@@ -1170,7 +1178,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
             }
             let info = client
                 .set(SetSecretRequest {
-                    workspace_id: workspace,
+                    workspace_id,
                     name: name.clone(),
                     value: value.into(),
                     environment,
@@ -1186,11 +1194,12 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
 
 pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = ProjectsClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         ProjectCommand::List { workspace } => {
             let resp = client
                 .list(ListProjectsRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1226,7 +1235,7 @@ pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::R
         } => {
             let p = client
                 .upsert(UpsertProjectRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     name,
                     git_repo: repo.unwrap_or_default(),
                     git_ref,
