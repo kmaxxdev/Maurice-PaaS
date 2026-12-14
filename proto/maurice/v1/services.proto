@@ -18,7 +18,10 @@ message EnvVar {
   string key = 1;
   oneof value {
     string literal = 2;
-    // Reference resolved by the panel, e.g. "{{postgres.url}}".
+    // Reference resolved by the panel, e.g. "{{postgres.url}}". Fields: host, port,
+    // url, user, password, database. Values carrying credentials (a PostgreSQL or
+    // Redis-compatible password, or a user kept in a secret) are delivered as a podman
+    // secret `ref-<env>-<service>-<field>`, never written into the unit.
     string ref = 3;
     // Delivered through podman secret; only the name is ever written to disk.
     string secret_name = 4;
@@ -48,6 +51,21 @@ message Service {
   // (empty = the Dockerfile's directory) and `--build-arg` values.
   string build_context = 13;
   map<string, string> build_args = 14;
+  // Health check run inside the container (`HealthCmd=`); the deploy waits for it.
+  // Empty = the default for well-known images (pg_isready, redis-cli ping) or none;
+  // "none" = disable the image's own check.
+  string health_cmd = 15;
+  // Podman durations such as "10s" or "1m30s"; empty = 10s interval, 15s start period,
+  // Podman's own 30s timeout. Only valid together with a health command.
+  string health_interval = 16;
+  string health_timeout = 17;
+  // Consecutive failures before the container counts as unhealthy; 0 = Podman's 3.
+  uint32 health_retries = 18;
+  string health_start_period = 19;
+  // Replaces the image's command (`Exec=`), one argument per entry; empty = the image's.
+  repeated string command = 20;
+  // `name=soft[:hard]`, -1 = unlimited, e.g. "memlock=-1:-1" (`Ulimit=`).
+  repeated string ulimits = 21;
 }
 
 message UnitFile {
@@ -85,6 +103,9 @@ message ServiceStatus {
   // Latest deployment, if any.
   string deployment_id = 5;
   string image = 6;
+  // Health of the running container: healthy, unhealthy, starting; empty without a
+  // health check or when nothing runs.
+  string health = 7;
 }
 
 message GetStatusRequest {

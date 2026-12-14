@@ -139,7 +139,7 @@ export function ServiceView() {
         <h2>{svc()?.name ?? "…"}</h2>
         <Show when={svc()}>{(s) => <span class={`pill ${envTone(s().environment)}`}>{envLabel(s().environment)}</span>}</Show>
         <Show when={svc()}>{(s) => <span class="pill">{s().kind === ServiceKind.STATEFUL ? "stateful" : "stateless"}</span>}</Show>
-        <span class="muted small">{status() ? `${status()!.activeState} (${status()!.subState})` : "no unit yet"}</span>
+        <span class="muted small">{status() ? `${status()!.activeState} (${status()!.subState})${status()!.health ? `, ${status()!.health}` : ""}` : "no unit yet"}</span>
         <span style={{ "margin-left": "auto" }} />
         <button class="primary" disabled={!!busy()} onClick={() => run("deploy", async () => setPlan(await services.planDeploy({ serviceId: params.id })))}>Deploy…</button>
         <button disabled={!!busy() || status()?.activeState !== "active"} onClick={() => run("restart", () => services.restart({ serviceId: params.id }))}>{busy() === "restart" ? "Restarting…" : "Restart"}</button>
@@ -168,6 +168,7 @@ export function ServiceView() {
                   <table>
                     <tbody>
                       <tr><th>State</th><td>{status() ? `${status()!.activeState} (${status()!.subState})` : "unknown"}</td></tr>
+                      <tr><th>Health</th><td>{status()?.health || (s().healthCmd && s().healthCmd !== "none" ? "-" : "no health check")}<Show when={s().healthCmd && s().healthCmd !== "none"}><span class="muted small mono"> {s().healthCmd}</span></Show></td></tr>
                       <tr><th>Image</th><td class="mono">{status()?.image || (s().source.case === "imageRef" ? s().source.value : "-")}</td></tr>
                       <tr><th>Deployment</th><td class="mono small">{status()?.deploymentId || "none yet"}</td></tr>
                       <tr><th>Since</th><td>{status()?.since ? new Date(Number(status()!.since!.seconds) * 1000).toLocaleString() : "-"}</td></tr>

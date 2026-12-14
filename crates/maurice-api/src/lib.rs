@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod edge;
 pub mod model_map;
 pub mod services;
+pub mod settle;
 mod ui;
 
 use std::sync::Arc;

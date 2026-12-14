@@ -33,6 +33,13 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
   );
   const [cpu, setCpu] = createSignal(init?.cpu ? String(init.cpu) : "");
   const [memory, setMemory] = createSignal(init?.memory ? String(Number(init.memory) / 1048576) : "");
+  const [healthCmd, setHealthCmd] = createSignal(init?.healthCmd ?? "");
+  const [healthInterval, setHealthInterval] = createSignal(init?.healthInterval ?? "");
+  const [healthTimeout, setHealthTimeout] = createSignal(init?.healthTimeout ?? "");
+  const [healthRetries, setHealthRetries] = createSignal(init?.healthRetries ? String(init.healthRetries) : "");
+  const [healthStartPeriod, setHealthStartPeriod] = createSignal(init?.healthStartPeriod ?? "");
+  const [command, setCommand] = createSignal((init?.command ?? []).join("\n"));
+  const [ulimits, setUlimits] = createSignal((init?.ulimits ?? []).join("\n"));
   const [error, setError] = createSignal("");
 
   function build(): Service {
@@ -67,6 +74,9 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
       if (i <= 0) throw new Error(`bad build arg line: ${l}`);
       argList[l.slice(0, i)] = l.slice(i + 1);
     }
+    const retries = healthRetries().trim();
+    if (retries && !/^[1-9][0-9]*$/.test(retries)) throw new Error(`health retries must be a positive number: ${retries}`);
+    const lines = (v: string) => v.split("\n").map((l) => l.trim()).filter(Boolean);
     return create(ServiceSchema, {
       name: name().trim(),
       kind: kind() === "stateful" ? ServiceKind.STATEFUL : ServiceKind.STATELESS,
@@ -77,6 +87,14 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
       env: envList,
       cpu: cpu() ? Number(cpu()) : 0,
       memory: memory() ? BigInt(Math.round(Number(memory()) * 1048576)) : 0n,
+      healthCmd: healthCmd().trim(),
+      healthInterval: healthInterval().trim(),
+      healthTimeout: healthTimeout().trim(),
+      healthRetries: retries ? Number(retries) : 0,
+      healthStartPeriod: healthStartPeriod().trim(),
+      // One argument per line, taken as written (no shell splitting); blank lines dropped.
+      command: command().split("\n").filter((l) => l.trim() !== ""),
+      ulimits: lines(ulimits()),
     });
   }
 
@@ -139,7 +157,7 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
           <textarea id="sf-ports" class="mono" style={{ "min-height": "80px" }} value={ports()} onInput={(e) => setPorts(e.currentTarget.value)} />
         </label>
         <label>
-          <span>Environment, one per line: <code>KEY=value</code>, <code>KEY={"{{"}postgres.url{"}}"}</code>, <code>KEY=secret:name</code></span>
+          <span>Environment, one per line: <code>KEY=value</code>, <code>KEY={"{{"}postgres.url{"}}"}</code> (also <code>.host .port .user .password .database</code>; credentials stay secret), <code>KEY=secret:name</code></span>
           <textarea id="sf-env" class="mono" style={{ "min-height": "80px" }} value={env()} onInput={(e) => setEnv(e.currentTarget.value)} />
         </label>
       </div>
@@ -149,6 +167,38 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
           <textarea id="sf-build-args" class="mono" style={{ "min-height": "60px" }} value={buildArgs()} onInput={(e) => setBuildArgs(e.currentTarget.value)} />
         </label>
       </Show>
+      <div class="row">
+        <label>
+          Health command (empty = default for postgres / redis-like images, <code>none</code> = off)
+          <input id="sf-health-cmd" class="mono" value={healthCmd()} onInput={(e) => setHealthCmd(e.currentTarget.value)} placeholder="curl -fsS http://localhost:3000/health || exit 1" style={{ width: "360px" }} />
+        </label>
+        <label>
+          Interval
+          <input id="sf-health-interval" value={healthInterval()} onInput={(e) => setHealthInterval(e.currentTarget.value)} placeholder="10s" style={{ width: "70px" }} />
+        </label>
+        <label>
+          Timeout
+          <input id="sf-health-timeout" value={healthTimeout()} onInput={(e) => setHealthTimeout(e.currentTarget.value)} placeholder="30s" style={{ width: "70px" }} />
+        </label>
+        <label>
+          Retries
+          <input id="sf-health-retries" value={healthRetries()} onInput={(e) => setHealthRetries(e.currentTarget.value)} inputmode="numeric" placeholder="3" style={{ width: "60px" }} />
+        </label>
+        <label>
+          Start period
+          <input id="sf-health-start-period" value={healthStartPeriod()} onInput={(e) => setHealthStartPeriod(e.currentTarget.value)} placeholder="15s" style={{ width: "80px" }} />
+        </label>
+      </div>
+      <div class="grid" style={{ "grid-template-columns": "repeat(auto-fit, minmax(260px, 1fr))" }}>
+        <label>
+          <span>Command, one argument per line (replaces the image's command; empty = the image's)</span>
+          <textarea id="sf-command" class="mono" style={{ "min-height": "60px" }} value={command()} onInput={(e) => setCommand(e.currentTarget.value)} placeholder={"--logtostderr\n--cache_mode=true"} />
+        </label>
+        <label>
+          <span>Ulimits, one per line: <code>name=soft[:hard]</code>, <code>-1</code> = unlimited, e.g. <code>memlock=-1:-1</code></span>
+          <textarea id="sf-ulimits" class="mono" style={{ "min-height": "60px" }} value={ulimits()} onInput={(e) => setUlimits(e.currentTarget.value)} />
+        </label>
+      </div>
       <Show when={props.secretNames?.length}>
         <div class="muted small">Secrets in this workspace: <For each={props.secretNames}>{(n) => <code style={{ "margin-right": "6px" }}>{n}</code>}</For></div>
       </Show>

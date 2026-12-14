@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file maurice/v1/services.proto.
  */
 export const file_maurice_v1_services: GenFile = /*@__PURE__*/
-  fileDesc("ChltYXVyaWNlL3YxL3NlcnZpY2VzLnByb3RvEgptYXVyaWNlLnYxIlUKBFBvcnQSFgoOY29udGFpbmVyX3BvcnQYASABKA0SEQoJcHVibGlzaGVkGAIgASgIEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNIlcKBkVudlZhchILCgNrZXkYASABKAkSEQoHbGl0ZXJhbBgCIAEoCUgAEg0KA3JlZhgDIAEoCUgAEhUKC3NlY3JldF9uYW1lGAQgASgJSABCBwoFdmFsdWUisAMKB1NlcnZpY2USCgoCaWQYASABKAkSEgoKcHJvamVjdF9pZBgCIAEoCRIMCgRuYW1lGAMgASgJEiUKBGtpbmQYBCABKA4yFy5tYXVyaWNlLnYxLlNlcnZpY2VLaW5kEhMKCWltYWdlX3JlZhgFIAEoCUgAEhkKD2RvY2tlcmZpbGVfcGF0aBgGIAEoCUgAEh8KBXBvcnRzGAcgAygLMhAubWF1cmljZS52MS5Qb3J0Eh8KA2VudhgIIAMoCzISLm1hdXJpY2UudjEuRW52VmFyEgsKA2NwdRgJIAEoARIOCgZtZW1vcnkYCiABKAQSEAoIaXNvbGF0ZWQYCyABKAgSJAoLZW52aXJvbm1lbnQYDCABKA4yDy5tYXVyaWNlLnYxLkVudhIVCg1idWlsZF9jb250ZXh0GA0gASgJEjYKCmJ1aWxkX2FyZ3MYDiADKAsyIi5tYXVyaWNlLnYxLlNlcnZpY2UuQnVpbGRBcmdzRW50cnkaMAoOQnVpbGRBcmdzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIICgZzb3VyY2UiQAoIVW5pdEZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgJEhUKDWRlcGxveW1lbnRfaWQYAyABKAkiZAoHTG9nTGluZRIoCgR0aW1lGAEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIMCgR1bml0GAIgASgJEg8KB21lc3NhZ2UYAyABKAkSEAoIcHJpb3JpdHkYBCABKA0ijAEKC1N0YXRzU2FtcGxlEigKBHRpbWUYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhEKCWNwdV9jb3JlcxgCIAEoARIUCgxtZW1vcnlfYnl0ZXMYAyABKAQSFAoMbmV0X3J4X2J5dGVzGAQgASgEEhQKDG5ldF90eF9ieXRlcxgFIAEoBCKdAQoNU2VydmljZVN0YXR1cxISCgpzZXJ2aWNlX2lkGAEgASgJEhQKDGFjdGl2ZV9zdGF0ZRgCIAEoCRIRCglzdWJfc3RhdGUYAyABKAkSKQoFc2luY2UYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhUKDWRlcGxveW1lbnRfaWQYBSABKAkSDQoFaW1hZ2UYBiABKAkiJgoQR2V0U3RhdHVzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIlEKE0xpc3RTZXJ2aWNlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEiQKC2Vudmlyb25tZW50GAIgASgOMg8ubWF1cmljZS52MS5FbnYiPQoUTGlzdFNlcnZpY2VzUmVzcG9uc2USJQoIc2VydmljZXMYASADKAsyEy5tYXVyaWNlLnYxLlNlcnZpY2UiHwoRR2V0U2VydmljZVJlcXVlc3QSCgoCaWQYASABKAkiJAoOR2V0VW5pdFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSI/CgtMb2dzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg4KBmZvbGxvdxgCIAEoCBIMCgR0YWlsGAMgASgNIiIKDFN0YXRzUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIjgKEVBsYW5EZXBsb3lSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSDwoHdmVyc2lvbhgCIAEoCSJaChRQbGFuRW52Q2hhbmdlUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEh8KA3NldBgCIAMoCzISLm1hdXJpY2UudjEuRW52VmFyEg0KBXVuc2V0GAMgAygJImgKFlBsYW5QdWJsaXNoUG9ydFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCRIWCg5jb250YWluZXJfcG9ydBgCIAEoDRIPCgdob3N0X2lwGAMgASgJEhEKCWhvc3RfcG9ydBgEIAEoDSI9ChhQbGFuRGVsZXRlU2VydmljZVJlcXVlc3QSCgoCaWQYASABKAkSFQoNcHVyZ2Vfdm9sdW1lcxgCIAEoCCKNAQoYUGxhblVwc2VydFNlcnZpY2VSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIPCgdwcm9qZWN0GAIgASgJEiQKB3NlcnZpY2UYAyABKAsyEy5tYXVyaWNlLnYxLlNlcnZpY2USJAoLZW52aXJvbm1lbnQYBCABKA4yDy5tYXVyaWNlLnYxLkVudiIkCg5SZXN0YXJ0UmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJIiEKC1N0b3BSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAky0AYKCFNlcnZpY2VzEkkKBExpc3QSHy5tYXVyaWNlLnYxLkxpc3RTZXJ2aWNlc1JlcXVlc3QaIC5tYXVyaWNlLnYxLkxpc3RTZXJ2aWNlc1Jlc3BvbnNlEjkKA0dldBIdLm1hdXJpY2UudjEuR2V0U2VydmljZVJlcXVlc3QaEy5tYXVyaWNlLnYxLlNlcnZpY2USOwoHR2V0VW5pdBIaLm1hdXJpY2UudjEuR2V0VW5pdFJlcXVlc3QaFC5tYXVyaWNlLnYxLlVuaXRGaWxlEkQKCUdldFN0YXR1cxIcLm1hdXJpY2UudjEuR2V0U3RhdHVzUmVxdWVzdBoZLm1hdXJpY2UudjEuU2VydmljZVN0YXR1cxI2CgRMb2dzEhcubWF1cmljZS52MS5Mb2dzUmVxdWVzdBoTLm1hdXJpY2UudjEuTG9nTGluZTABEjwKBVN0YXRzEhgubWF1cmljZS52MS5TdGF0c1JlcXVlc3QaFy5tYXVyaWNlLnYxLlN0YXRzU2FtcGxlMAESRAoKUGxhblVwc2VydBIkLm1hdXJpY2UudjEuUGxhblVwc2VydFNlcnZpY2VSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEj0KClBsYW5EZXBsb3kSHS5tYXVyaWNlLnYxLlBsYW5EZXBsb3lSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEkMKDVBsYW5FbnZDaGFuZ2USIC5tYXVyaWNlLnYxLlBsYW5FbnZDaGFuZ2VSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEkcKD1BsYW5QdWJsaXNoUG9ydBIiLm1hdXJpY2UudjEuUGxhblB1Ymxpc2hQb3J0UmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJECgpQbGFuRGVsZXRlEiQubWF1cmljZS52MS5QbGFuRGVsZXRlU2VydmljZVJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SOAoHUmVzdGFydBIaLm1hdXJpY2UudjEuUmVzdGFydFJlcXVlc3QaES5tYXVyaWNlLnYxLkVtcHR5EjIKBFN0b3ASFy5tYXVyaWNlLnYxLlN0b3BSZXF1ZXN0GhEubWF1cmljZS52MS5FbXB0eWIGcHJvdG8z", [file_google_protobuf_timestamp, file_maurice_v1_common]);
+  fileDesc("ChltYXVyaWNlL3YxL3NlcnZpY2VzLnByb3RvEgptYXVyaWNlLnYxIlUKBFBvcnQSFgoOY29udGFpbmVyX3BvcnQYASABKA0SEQoJcHVibGlzaGVkGAIgASgIEg8KB2hvc3RfaXAYAyABKAkSEQoJaG9zdF9wb3J0GAQgASgNIlcKBkVudlZhchILCgNrZXkYASABKAkSEQoHbGl0ZXJhbBgCIAEoCUgAEg0KA3JlZhgDIAEoCUgAEhUKC3NlY3JldF9uYW1lGAQgASgJSABCBwoFdmFsdWUizAQKB1NlcnZpY2USCgoCaWQYASABKAkSEgoKcHJvamVjdF9pZBgCIAEoCRIMCgRuYW1lGAMgASgJEiUKBGtpbmQYBCABKA4yFy5tYXVyaWNlLnYxLlNlcnZpY2VLaW5kEhMKCWltYWdlX3JlZhgFIAEoCUgAEhkKD2RvY2tlcmZpbGVfcGF0aBgGIAEoCUgAEh8KBXBvcnRzGAcgAygLMhAubWF1cmljZS52MS5Qb3J0Eh8KA2VudhgIIAMoCzISLm1hdXJpY2UudjEuRW52VmFyEgsKA2NwdRgJIAEoARIOCgZtZW1vcnkYCiABKAQSEAoIaXNvbGF0ZWQYCyABKAgSJAoLZW52aXJvbm1lbnQYDCABKA4yDy5tYXVyaWNlLnYxLkVudhIVCg1idWlsZF9jb250ZXh0GA0gASgJEjYKCmJ1aWxkX2FyZ3MYDiADKAsyIi5tYXVyaWNlLnYxLlNlcnZpY2UuQnVpbGRBcmdzRW50cnkSEgoKaGVhbHRoX2NtZBgPIAEoCRIXCg9oZWFsdGhfaW50ZXJ2YWwYECABKAkSFgoOaGVhbHRoX3RpbWVvdXQYESABKAkSFgoOaGVhbHRoX3JldHJpZXMYEiABKA0SGwoTaGVhbHRoX3N0YXJ0X3BlcmlvZBgTIAEoCRIPCgdjb21tYW5kGBQgAygJEg8KB3VsaW1pdHMYFSADKAkaMAoOQnVpbGRBcmdzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4AUIICgZzb3VyY2UiQAoIVW5pdEZpbGUSDAoEcGF0aBgBIAEoCRIPCgdjb250ZW50GAIgASgJEhUKDWRlcGxveW1lbnRfaWQYAyABKAkiZAoHTG9nTGluZRIoCgR0aW1lGAEgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIMCgR1bml0GAIgASgJEg8KB21lc3NhZ2UYAyABKAkSEAoIcHJpb3JpdHkYBCABKA0ijAEKC1N0YXRzU2FtcGxlEigKBHRpbWUYASABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhEKCWNwdV9jb3JlcxgCIAEoARIUCgxtZW1vcnlfYnl0ZXMYAyABKAQSFAoMbmV0X3J4X2J5dGVzGAQgASgEEhQKDG5ldF90eF9ieXRlcxgFIAEoBCKtAQoNU2VydmljZVN0YXR1cxISCgpzZXJ2aWNlX2lkGAEgASgJEhQKDGFjdGl2ZV9zdGF0ZRgCIAEoCRIRCglzdWJfc3RhdGUYAyABKAkSKQoFc2luY2UYBCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhUKDWRlcGxveW1lbnRfaWQYBSABKAkSDQoFaW1hZ2UYBiABKAkSDgoGaGVhbHRoGAcgASgJIiYKEEdldFN0YXR1c1JlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSJRChNMaXN0U2VydmljZXNSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRIkCgtlbnZpcm9ubWVudBgCIAEoDjIPLm1hdXJpY2UudjEuRW52Ij0KFExpc3RTZXJ2aWNlc1Jlc3BvbnNlEiUKCHNlcnZpY2VzGAEgAygLMhMubWF1cmljZS52MS5TZXJ2aWNlIh8KEUdldFNlcnZpY2VSZXF1ZXN0EgoKAmlkGAEgASgJIiQKDkdldFVuaXRSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkiPwoLTG9nc1JlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCRIOCgZmb2xsb3cYAiABKAgSDAoEdGFpbBgDIAEoDSIiCgxTdGF0c1JlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSI4ChFQbGFuRGVwbG95UmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJEg8KB3ZlcnNpb24YAiABKAkiWgoUUGxhbkVudkNoYW5nZVJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCRIfCgNzZXQYAiADKAsyEi5tYXVyaWNlLnYxLkVudlZhchINCgV1bnNldBgDIAMoCSJoChZQbGFuUHVibGlzaFBvcnRSZXF1ZXN0EhIKCnNlcnZpY2VfaWQYASABKAkSFgoOY29udGFpbmVyX3BvcnQYAiABKA0SDwoHaG9zdF9pcBgDIAEoCRIRCglob3N0X3BvcnQYBCABKA0iPQoYUGxhbkRlbGV0ZVNlcnZpY2VSZXF1ZXN0EgoKAmlkGAEgASgJEhUKDXB1cmdlX3ZvbHVtZXMYAiABKAgijQEKGFBsYW5VcHNlcnRTZXJ2aWNlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDwoHcHJvamVjdBgCIAEoCRIkCgdzZXJ2aWNlGAMgASgLMhMubWF1cmljZS52MS5TZXJ2aWNlEiQKC2Vudmlyb25tZW50GAQgASgOMg8ubWF1cmljZS52MS5FbnYiJAoOUmVzdGFydFJlcXVlc3QSEgoKc2VydmljZV9pZBgBIAEoCSIhCgtTdG9wUmVxdWVzdBISCgpzZXJ2aWNlX2lkGAEgASgJMtAGCghTZXJ2aWNlcxJJCgRMaXN0Eh8ubWF1cmljZS52MS5MaXN0U2VydmljZXNSZXF1ZXN0GiAubWF1cmljZS52MS5MaXN0U2VydmljZXNSZXNwb25zZRI5CgNHZXQSHS5tYXVyaWNlLnYxLkdldFNlcnZpY2VSZXF1ZXN0GhMubWF1cmljZS52MS5TZXJ2aWNlEjsKB0dldFVuaXQSGi5tYXVyaWNlLnYxLkdldFVuaXRSZXF1ZXN0GhQubWF1cmljZS52MS5Vbml0RmlsZRJECglHZXRTdGF0dXMSHC5tYXVyaWNlLnYxLkdldFN0YXR1c1JlcXVlc3QaGS5tYXVyaWNlLnYxLlNlcnZpY2VTdGF0dXMSNgoETG9ncxIXLm1hdXJpY2UudjEuTG9nc1JlcXVlc3QaEy5tYXVyaWNlLnYxLkxvZ0xpbmUwARI8CgVTdGF0cxIYLm1hdXJpY2UudjEuU3RhdHNSZXF1ZXN0GhcubWF1cmljZS52MS5TdGF0c1NhbXBsZTABEkQKClBsYW5VcHNlcnQSJC5tYXVyaWNlLnYxLlBsYW5VcHNlcnRTZXJ2aWNlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhI9CgpQbGFuRGVwbG95Eh0ubWF1cmljZS52MS5QbGFuRGVwbG95UmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJDCg1QbGFuRW52Q2hhbmdlEiAubWF1cmljZS52MS5QbGFuRW52Q2hhbmdlUmVxdWVzdBoQLm1hdXJpY2UudjEuUGxhbhJHCg9QbGFuUHVibGlzaFBvcnQSIi5tYXVyaWNlLnYxLlBsYW5QdWJsaXNoUG9ydFJlcXVlc3QaEC5tYXVyaWNlLnYxLlBsYW4SRAoKUGxhbkRlbGV0ZRIkLm1hdXJpY2UudjEuUGxhbkRlbGV0ZVNlcnZpY2VSZXF1ZXN0GhAubWF1cmljZS52MS5QbGFuEjgKB1Jlc3RhcnQSGi5tYXVyaWNlLnYxLlJlc3RhcnRSZXF1ZXN0GhEubWF1cmljZS52MS5FbXB0eRIyCgRTdG9wEhcubWF1cmljZS52MS5TdG9wUmVxdWVzdBoRLm1hdXJpY2UudjEuRW1wdHliBnByb3RvMw", [file_google_protobuf_timestamp, file_maurice_v1_common]);
 
 /**
  * @generated from message maurice.v1.Port
@@ -72,7 +72,10 @@ export type EnvVar = Message<"maurice.v1.EnvVar"> & {
     case: "literal";
   } | {
     /**
-     * Reference resolved by the panel, e.g. "{{postgres.url}}".
+     * Reference resolved by the panel, e.g. "{{postgres.url}}". Fields: host, port,
+     * url, user, password, database. Values carrying credentials (a PostgreSQL or
+     * Redis-compatible password, or a user kept in a secret) are delivered as a podman
+     * secret `ref-<env>-<service>-<field>`, never written into the unit.
      *
      * @generated from field: string ref = 3;
      */
@@ -187,6 +190,54 @@ export type Service = Message<"maurice.v1.Service"> & {
    * @generated from field: map<string, string> build_args = 14;
    */
   buildArgs: { [key: string]: string };
+
+  /**
+   * Health check run inside the container (`HealthCmd=`); the deploy waits for it.
+   * Empty = the default for well-known images (pg_isready, redis-cli ping) or none;
+   * "none" = disable the image's own check.
+   *
+   * @generated from field: string health_cmd = 15;
+   */
+  healthCmd: string;
+
+  /**
+   * Podman durations such as "10s" or "1m30s"; empty = 10s interval, 15s start period,
+   * Podman's own 30s timeout. Only valid together with a health command.
+   *
+   * @generated from field: string health_interval = 16;
+   */
+  healthInterval: string;
+
+  /**
+   * @generated from field: string health_timeout = 17;
+   */
+  healthTimeout: string;
+
+  /**
+   * Consecutive failures before the container counts as unhealthy; 0 = Podman's 3.
+   *
+   * @generated from field: uint32 health_retries = 18;
+   */
+  healthRetries: number;
+
+  /**
+   * @generated from field: string health_start_period = 19;
+   */
+  healthStartPeriod: string;
+
+  /**
+   * Replaces the image's command (`Exec=`), one argument per entry; empty = the image's.
+   *
+   * @generated from field: repeated string command = 20;
+   */
+  command: string[];
+
+  /**
+   * `name=soft[:hard]`, -1 = unlimited, e.g. "memlock=-1:-1" (`Ulimit=`).
+   *
+   * @generated from field: repeated string ulimits = 21;
+   */
+  ulimits: string[];
 };
 
 /**
@@ -339,6 +390,14 @@ export type ServiceStatus = Message<"maurice.v1.ServiceStatus"> & {
    * @generated from field: string image = 6;
    */
   image: string;
+
+  /**
+   * Health of the running container: healthy, unhealthy, starting; empty without a
+   * health check or when nothing runs.
+   *
+   * @generated from field: string health = 7;
+   */
+  health: string;
 };
 
 /**

@@ -80,6 +80,8 @@ pub enum ServiceCommand {
         /// Environment to place the service in (required for a new service).
         #[arg(long)]
         env: Option<String>,
+        #[command(flatten)]
+        runtime: RuntimeFlags,
     },
     /// Plan starting (or restarting) a service from its units.
     Deploy { id: String },
@@ -93,6 +95,129 @@ pub enum ServiceCommand {
     Restart { id: String },
     /// Stop a service now (reversible, no plan).
     Stop { id: String },
+}
+
+/// Overrides for the runtime fields of a JSON definition; unset flags keep the file's values.
+#[derive(clap::Args, Default)]
+pub struct RuntimeFlags {
+    /// Health check run inside the container; the deploy waits until it passes.
+    /// `none` disables the image's own check.
+    #[arg(long, allow_hyphen_values = true)]
+    health_cmd: Option<String>,
+    /// Time between checks, a Podman duration such as 10s or 1m30s (default 10s).
+    #[arg(long)]
+    health_interval: Option<String>,
+    /// How long one check may take (Podman's default 30s).
+    #[arg(long)]
+    health_timeout: Option<String>,
+    /// Failed checks in a row before the container is unhealthy (Podman's default 3).
+    #[arg(long)]
+    health_retries: Option<u32>,
+    /// Grace period after start in which failures do not count (default 15s).
+    #[arg(long)]
+    health_start_period: Option<String>,
+    /// Replace the image's command, as shell words: --command 'dragonfly --logtostderr'.
+    /// An empty string keeps the image's command.
+    #[arg(long, allow_hyphen_values = true)]
+    command: Option<String>,
+    /// Resource limit inside the container, name=soft[:hard]; repeat the flag.
+    /// Replaces the file's list, e.g. --ulimit memlock=-1:-1.
+    #[arg(
+        long = "ulimit",
+        value_name = "NAME=SOFT[:HARD]",
+        allow_hyphen_values = true
+    )]
+    ulimits: Vec<String>,
+}
+
+impl RuntimeFlags {
+    fn apply(self, svc: &mut Service) -> anyhow::Result<()> {
+        if let Some(v) = self.health_cmd {
+            svc.health_cmd = v;
+        }
+        if let Some(v) = self.health_interval {
+            svc.health_interval = v;
+        }
+        if let Some(v) = self.health_timeout {
+            svc.health_timeout = v;
+        }
+        if let Some(v) = self.health_retries {
+            svc.health_retries = v;
+        }
+        if let Some(v) = self.health_start_period {
+            svc.health_start_period = v;
+        }
+        if let Some(v) = self.command {
+            svc.command = split_words(&v)?;
+        }
+        if !self.ulimits.is_empty() {
+            svc.ulimits = self.ulimits;
+        }
+        Ok(())
+    }
+}
+
+/// Split a command line like a POSIX shell does for words: whitespace separates,
+/// single quotes are literal, double quotes allow `\"` and `\\`, a backslash escapes
+/// the next character outside quotes. No expansion of any kind.
+fn split_words(s: &str) -> anyhow::Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                        None => anyhow::bail!("unterminated ' in command"),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\')) => cur.push(c),
+                            Some(c) => {
+                                cur.push('\\');
+                                cur.push(c);
+                            }
+                            None => anyhow::bail!("unterminated \" in command"),
+                        },
+                        Some(c) => cur.push(c),
+                        None => anyhow::bail!("unterminated \" in command"),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                match chars.next() {
+                    Some(c) => cur.push(c),
+                    None => anyhow::bail!("trailing \\ in command"),
+                }
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    Ok(words)
 }
 
 #[derive(Subcommand)]
@@ -842,9 +967,11 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
             file,
             project,
             env,
+            runtime,
         } => {
             let text = std::fs::read_to_string(&file)?;
-            let svc: Service = serde_json::from_str(&text)?;
+            let mut svc: Service = serde_json::from_str(&text)?;
+            runtime.apply(&mut svc)?;
             let environment = match env {
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
@@ -1021,4 +1148,47 @@ pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_words() {
+        assert_eq!(
+            split_words("dragonfly --logtostderr  --cache_mode=true").unwrap(),
+            ["dragonfly", "--logtostderr", "--cache_mode=true"]
+        );
+        assert_eq!(
+            split_words(r#"sh -c 'echo $HOME && exit 1' "a \"b\"" c\ d """#).unwrap(),
+            ["sh", "-c", "echo $HOME && exit 1", "a \"b\"", "c d", ""]
+        );
+        assert!(split_words("").unwrap().is_empty());
+        assert!(split_words("'open").is_err());
+        assert!(split_words("\"open").is_err());
+    }
+
+    #[test]
+    fn runtime_flags_override_the_file() {
+        let mut svc = Service {
+            health_cmd: "from-file".into(),
+            ulimits: vec!["nofile=1024".into()],
+            ..Default::default()
+        };
+        RuntimeFlags {
+            health_interval: Some("5s".into()),
+            health_retries: Some(5),
+            command: Some("node dist/main.js --port 3000".into()),
+            ulimits: vec!["memlock=-1:-1".into()],
+            ..Default::default()
+        }
+        .apply(&mut svc)
+        .unwrap();
+        assert_eq!(svc.health_cmd, "from-file");
+        assert_eq!(svc.health_interval, "5s");
+        assert_eq!(svc.health_retries, 5);
+        assert_eq!(svc.command, ["node", "dist/main.js", "--port", "3000"]);
+        assert_eq!(svc.ulimits, ["memlock=-1:-1"]);
+    }
 }

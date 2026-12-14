@@ -25,6 +25,7 @@ const exampleService = JSON.stringify(
 
 export function stateTone(st?: ServiceStatus) {
   if (!st) return "";
+  if (st.activeState === "active" && st.health === "unhealthy") return "danger";
   if (st.activeState === "active") return "ok";
   if (st.activeState === "failed") return "danger";
   if (st.activeState === "activating" || st.activeState === "deactivating") return "warn";

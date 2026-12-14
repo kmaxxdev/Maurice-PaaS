@@ -165,6 +165,20 @@ impl HostAgent {
         )))
     }
 
+    /// Raise the hard memlock limit of the workspace's user manager. Rootless
+    /// containers cannot raise a hard limit above their manager's, so without this
+    /// `Ulimit=memlock=-1:-1` (Dragonfly, io_uring) fails to start.
+    async fn write_manager_limits(&self, uid: u32) -> Result<()> {
+        let dir = manager_limits_dir(uid);
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        tokio::fs::write(dir.join("50-maurice-limits.conf"), MANAGER_LIMITS)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        self.run("systemctl", &["daemon-reload"]).await.map(drop)
+    }
+
     /// `(uid, gid, home)` from the passwd database, or `None` if the user does not exist.
     async fn passwd_entry(&self, name: &str) -> Result<Option<(u32, u32, PathBuf)>> {
         let out = Command::new("getent")
@@ -278,6 +292,35 @@ pub fn validate_secret_name(name: &str) -> Result<()> {
     } else {
         Err(AgentError::Refused(format!("invalid secret name '{name}'")))
     }
+}
+
+/// Drop-in for `user@<uid>.service` of a workspace user.
+const MANAGER_LIMITS: &str = "# Written by Maurice for a workspace user; removed with the workspace.\n\
+[Service]\n\
+LimitMEMLOCK=infinity\n";
+
+fn manager_limits_dir(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/etc/systemd/system/user@{uid}.service.d"))
+}
+
+/// Unit stems as in the `maurice.unit` label: `prod-web`.
+fn validate_unit_stem(unit_stem: &str) -> Result<()> {
+    if unit_stem.is_empty()
+        || !unit_stem
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(AgentError::Refused(format!(
+            "invalid unit name '{unit_stem}'"
+        )));
+    }
+    Ok(())
+}
+
+/// The health suffix of `podman ps` status: "Up 3 minutes (healthy)" → `healthy`.
+fn parse_health_status(status: &str) -> Option<String> {
+    let inner = status.trim().strip_suffix(')')?.rsplit_once('(')?.1;
+    matches!(inner, "healthy" | "unhealthy" | "starting").then(|| inner.to_string())
 }
 
 /// "4.755MB / 8.322GB" → (bytes, bytes). podman prints decimal units.
@@ -433,12 +476,13 @@ impl Agent for HostAgent {
             &["--add-subuids", &range, "--add-subgids", &range, &user.name],
         )
         .await?;
-        self.run("loginctl", &["enable-linger", &user.name]).await?;
-
         let (uid, gid, home) = self
             .passwd_entry(&user.name)
             .await?
             .ok_or_else(|| AgentError::Host("user vanished after useradd".into()))?;
+        // Before linger starts the manager, so its limits apply from the first start.
+        self.write_manager_limits(uid).await?;
+        self.run("loginctl", &["enable-linger", &user.name]).await?;
         // Linger starts the user manager asynchronously; wait until it answers,
         // otherwise the first `systemctl --user -M` call races it.
         self.wait_for_user_manager(uid, &user.name).await?;
@@ -487,6 +531,10 @@ impl Agent for HostAgent {
                     ],
                 )
                 .await;
+        }
+        let dropin = manager_limits_dir(user.uid);
+        if tokio::fs::remove_dir_all(&dropin).await.is_ok() {
+            let _ = self.run("systemctl", &["daemon-reload"]).await;
         }
         let mut args = vec!["--force"];
         if purge_home {
@@ -559,6 +607,13 @@ impl Agent for HostAgent {
     async fn restart_unit(&self, user: &UserRef, unit: &str) -> Result<()> {
         validate_unit_name(unit)?;
         self.user_systemctl(user, &["restart", unit])
+            .await
+            .map(drop)
+    }
+
+    async fn reset_failed(&self, user: &UserRef, unit: &str) -> Result<()> {
+        validate_unit_name(unit)?;
+        self.user_systemctl(user, &["reset-failed", unit])
             .await
             .map(drop)
     }
@@ -682,15 +737,7 @@ impl Agent for HostAgent {
         user: &UserRef,
         unit_stem: &str,
     ) -> Result<Option<ContainerStats>> {
-        if unit_stem.is_empty()
-            || !unit_stem
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
-            return Err(AgentError::Refused(format!(
-                "invalid unit name '{unit_stem}'"
-            )));
-        }
+        validate_unit_stem(unit_stem)?;
         let label = format!("label=maurice.unit={unit_stem}");
         let names = self
             .run_as_user_with_stdin(
@@ -737,6 +784,26 @@ impl Agent for HostAgent {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0),
         }))
+    }
+
+    async fn container_health(&self, user: &UserRef, unit_stem: &str) -> Result<Option<String>> {
+        validate_unit_stem(unit_stem)?;
+        let label = format!("label=maurice.unit={unit_stem}");
+        let out = self
+            .run_as_user_with_stdin(
+                user,
+                &[
+                    "podman",
+                    "ps",
+                    "--filter",
+                    &label,
+                    "--format",
+                    "{{.Status}}",
+                ],
+                b"",
+            )
+            .await?;
+        Ok(out.lines().next().and_then(parse_health_status))
     }
 
     async fn read_journal(
@@ -1026,6 +1093,24 @@ mod tests {
         assert_eq!(parse_size("4.755MB"), 4_755_000);
         assert_eq!(parse_size("198B"), 198);
         assert_eq!(parse_pair("4.755MB / 8.322GB"), (4_755_000, 8_322_000_000));
+    }
+
+    #[test]
+    fn health_status() {
+        assert_eq!(
+            parse_health_status("Up 3 minutes (healthy)").as_deref(),
+            Some("healthy")
+        );
+        assert_eq!(
+            parse_health_status("Up 2 seconds (starting)").as_deref(),
+            Some("starting")
+        );
+        assert_eq!(
+            parse_health_status("Up 1 hour (unhealthy)").as_deref(),
+            Some("unhealthy")
+        );
+        assert_eq!(parse_health_status("Up 3 minutes"), None);
+        assert_eq!(parse_health_status(""), None);
     }
 
     #[test]

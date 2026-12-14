@@ -178,10 +178,61 @@ pub struct Service {
     /// Run under a dedicated `ws-<project>-<service>` user instead of the workspace user.
     pub isolated: bool,
     /// Health check command run inside the container; enables `Notify=healthy`.
+    /// [`HEALTH_CMD_NONE`] disables the image's own check.
     pub health_cmd: Option<String>,
+    /// Timing of the health check; only used together with `health_cmd`.
+    #[serde(default)]
+    pub health: HealthTiming,
+    /// Arguments that replace the image's command (`Exec=`); empty keeps the image's.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Resource limits inside the container, `name=soft[:hard]` (`Ulimit=`), e.g. `memlock=-1:-1`.
+    #[serde(default)]
+    pub ulimits: Vec<String>,
     /// HTTP routes on the workspace edge ("expose" in the panel, ADR-009).
     #[serde(default)]
     pub routes: Vec<Route>,
+}
+
+/// `health_cmd` value that turns the image's built-in health check off.
+pub const HEALTH_CMD_NONE: &str = "none";
+
+/// Health check timing as Podman durations (`30s`, `1m30s`); `None` = Maurice's default.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HealthTiming {
+    pub interval: Option<String>,
+    pub timeout: Option<String>,
+    pub retries: Option<u32>,
+    pub start_period: Option<String>,
+}
+
+impl HealthTiming {
+    /// Defaults rendered when nothing is set; they predate the settable timing.
+    pub const DEFAULT_INTERVAL: &'static str = "10s";
+    pub const DEFAULT_START_PERIOD: &'static str = "15s";
+    /// Podman's own defaults for the values Maurice does not render unless set.
+    pub const PODMAN_TIMEOUT_SECS: u64 = 30;
+    pub const PODMAN_RETRIES: u32 = 3;
+
+    pub fn is_empty(&self) -> bool {
+        self == &HealthTiming::default()
+    }
+
+    /// Upper bound, in seconds, for a fresh container to become healthy or be declared
+    /// unhealthy: the start period plus `retries` failed checks of `interval + timeout`.
+    pub fn worst_case_secs(&self) -> u64 {
+        let d = |v: &Option<String>, def: u64| {
+            v.as_deref()
+                .and_then(crate::validate::parse_duration_secs)
+                .map(|s| s.ceil() as u64)
+                .unwrap_or(def)
+        };
+        let interval = d(&self.interval, 10);
+        let timeout = d(&self.timeout, Self::PODMAN_TIMEOUT_SECS);
+        let start = d(&self.start_period, 15);
+        let retries = self.retries.unwrap_or(Self::PODMAN_RETRIES) as u64;
+        start + (retries + 1) * (interval + timeout)
+    }
 }
 
 /// Who may reach a route: the internet through the host edge, or other

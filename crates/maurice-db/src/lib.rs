@@ -271,7 +271,26 @@ pub struct ServiceRow {
     pub memory_bytes: Option<i64>,
     pub isolated: bool,
     pub health_cmd: Option<String>,
+    // Defaults let plans stored before migration 0003 still deserialize.
+    #[serde(default)]
+    pub health_interval: Option<String>,
+    #[serde(default)]
+    pub health_timeout: Option<String>,
+    #[serde(default)]
+    pub health_retries: Option<i32>,
+    #[serde(default)]
+    pub health_start_period: Option<String>,
+    /// `["arg", …]` replacing the image's command.
+    #[serde(default = "empty_array")]
+    pub command: serde_json::Value,
+    /// `["memlock=-1:-1", …]`.
+    #[serde(default = "empty_array")]
+    pub ulimits: serde_json::Value,
     pub created_at: OffsetDateTime,
+}
+
+fn empty_array() -> serde_json::Value {
+    serde_json::Value::Array(vec![])
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
@@ -509,11 +528,14 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
+               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
              on conflict (id) do update set kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
-               isolated = excluded.isolated, health_cmd = excluded.health_cmd",
+               isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
+               health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,
+               health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits",
         )
         .bind(s.id)
         .bind(s.environment_id)
@@ -529,6 +551,12 @@ impl Store {
         .bind(s.memory_bytes)
         .bind(s.isolated)
         .bind(&s.health_cmd)
+        .bind(&s.health_interval)
+        .bind(&s.health_timeout)
+        .bind(s.health_retries)
+        .bind(&s.health_start_period)
+        .bind(&s.command)
+        .bind(&s.ulimits)
         .bind(s.created_at)
         .execute(&mut *tx)
         .await?;

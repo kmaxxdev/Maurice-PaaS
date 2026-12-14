@@ -103,7 +103,21 @@ human token; tokens for bots are created with "human" off. Every state change wr
 `Maurice-Tier` header so the audit log shows how a change was made.
 
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
-`literal`, `ref` (`{{postgres.url}}`) or `secretName`. A service lives in one environment of its
+`literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
+default for postgres / redis-like images, `none` = off), `healthInterval`, `healthTimeout`,
+`healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
+entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them with
+`--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`,
+`--health-start-period`, `--command '<shell words>'` and repeated `--ulimit`. References take
+`host`, `port`, `url`, `user`, `password`, `database`; for PostgreSQL the credentials come from
+the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-compatible stores
+from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
+is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
+unit, the plan and the database only ever see that name. A deploy clears a failed unit, then
+judges the outcome by the state systemd settles in (steadily active, or down for 5 s), bounded by
+the health check timing. Workspace users get `LimitMEMLOCK=infinity` on their user manager
+(`/etc/systemd/system/user@<uid>.service.d/50-maurice-limits.conf`) so rootless containers can
+raise memlock. A service lives in one environment of its
 workspace (ADR-012): units are named `<env>-<service>.container`, the network is `<ws>-<env>`,
 references resolve inside the same environment, and a secret name resolves to the environment's
 secret first and a shared one second. Every published host port must lie inside the workspace's
