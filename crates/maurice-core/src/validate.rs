@@ -25,7 +25,11 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn error(code: &'static str, target: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn error(
+        code: &'static str,
+        target: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             severity: Severity::Error,
             code,
@@ -33,7 +37,11 @@ impl Finding {
             target: target.into(),
         }
     }
-    fn warning(code: &'static str, target: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn warning(
+        code: &'static str,
+        target: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             severity: Severity::Warning,
             code,
@@ -62,6 +70,7 @@ pub fn validate_workspace(ws: &Workspace) -> Vec<Finding> {
             ));
         }
         validate_environment(ws, e, &mut findings);
+        crate::deps::check_environment(e, &mut findings);
     }
 
     // Published host ports and edge routes must not collide anywhere in the workspace,
@@ -186,6 +195,8 @@ pub fn validate_workspace(ws: &Workspace) -> Vec<Finding> {
     for (_, s) in ws.services() {
         validate_runtime(s, &mut findings);
         validate_build(s, &mut findings);
+        crate::hardening::check_volumes(s, &mut findings);
+        crate::hardening::check_hardening(s, &mut findings);
     }
 
     // Stateful services without a volume lose their data on every restart.
@@ -544,6 +555,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: Hardening::default(),
         }
     }
 

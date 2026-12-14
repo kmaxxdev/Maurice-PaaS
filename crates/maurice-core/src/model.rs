@@ -51,6 +51,9 @@ pub enum ServiceKind {
     Stateless,
     /// Restarted in place and backed up; never two instances at once.
     Stateful,
+    /// Runs to completion as a deploy step (a migration, a seed); never restarted and
+    /// not started at boot. Exit 0 = done, anything else fails the deploy.
+    Job,
 }
 
 /// Contiguous range of host ports a workspace may bind (ADR-012). Every host
@@ -201,6 +204,81 @@ pub struct Service {
     /// HTTP routes on the workspace edge ("expose" in the panel, ADR-009).
     #[serde(default)]
     pub routes: Vec<Route>,
+    /// Services of the same environment this one starts after (see [`crate::deps`]).
+    #[serde(default)]
+    pub depends_on: Vec<Dependency>,
+    /// Root filesystem, capabilities, init and stop settings (see [`Hardening`]).
+    #[serde(default)]
+    pub hardening: Hardening,
+}
+
+/// `depends_on` entry: another service of the environment and when it counts as ready.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    pub service: String,
+    pub condition: DependencyCondition,
+}
+
+/// Compose's `service_started`, `service_healthy` and `service_completed_successfully`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyCondition {
+    /// The dependency's unit is active.
+    Started,
+    /// The dependency passes its health check (it must have one).
+    Healthy,
+    /// The dependency is a job whose last run of its current definition exited 0.
+    Completed,
+}
+
+impl DependencyCondition {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DependencyCondition::Started => "started",
+            DependencyCondition::Healthy => "healthy",
+            DependencyCondition::Completed => "completed",
+        }
+    }
+    pub fn parse(s: &str) -> Option<DependencyCondition> {
+        match s {
+            "started" => Some(DependencyCondition::Started),
+            "healthy" => Some(DependencyCondition::Healthy),
+            "completed" => Some(DependencyCondition::Completed),
+            _ => None,
+        }
+    }
+}
+
+/// Runtime restrictions of a container. Each field maps to one Quadlet key; the
+/// defaults render nothing, so a service without hardening keeps its unit unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hardening {
+    /// Read-only root filesystem (`ReadOnly=true`); Podman still mounts tmpfs on
+    /// /dev, /dev/shm, /run, /tmp and /var/tmp (`ReadOnlyTmpfs=` defaults to true).
+    pub read_only: bool,
+    /// `CONTAINER-DIR[:OPTIONS]` (`Tmpfs=`), e.g. `/tmp` or `/cache:size=64m,mode=1777`.
+    pub tmpfs: Vec<String>,
+    /// Capabilities to drop (`DropCapability=`); `all` drops every capability.
+    pub cap_drop: Vec<String>,
+    /// Capabilities to add back (`AddCapability=`), e.g. `NET_BIND_SERVICE`.
+    pub cap_add: Vec<String>,
+    /// `NoNewPrivileges=true` (compose `security_opt: [no-new-privileges:true]`).
+    pub no_new_privileges: bool,
+    /// Size of /dev/shm, `number[unit]` (`ShmSize=`), e.g. `256m`.
+    pub shm_size: Option<String>,
+    /// A minimal init as PID 1 that forwards signals and reaps zombies (`RunInit=true`).
+    pub init: bool,
+    /// Time between the stop signal and SIGKILL, a duration like `30s` (`StopTimeout=`).
+    pub stop_grace_period: Option<String>,
+    /// `user[:group]`, names or numeric ids, inside the container (`User=`, `Group=`).
+    pub user: Option<String>,
+}
+
+impl Hardening {
+    pub fn is_empty(&self) -> bool {
+        self == &Hardening::default()
+    }
 }
 
 /// `health_cmd` value that turns the image's built-in health check off.
@@ -351,7 +429,9 @@ pub enum EnvValue {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Volume {
-    /// Named volume (`<env>-<service>-<name>.volume`) or a host path when it starts with `/`.
+    /// Named volume: Podman volume and unit `<env>-<service>-<name>(.volume)`. A value
+    /// starting with `/` would be a host path; the API never produces one and the
+    /// validator refuses it.
     pub source: String,
     pub target: String,
     pub read_only: bool,

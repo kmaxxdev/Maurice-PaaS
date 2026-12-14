@@ -1120,6 +1120,9 @@ pub enum BackupOp {
         units: Vec<crate::services::UnitText>,
         unit: String,
         image: String,
+        /// The source's declared volumes, renamed for the copy (0009).
+        #[serde(default)]
+        volumes: Vec<maurice_db::VolumeRow>,
     },
     /// Replace the service's database with the backup's.
     RestoreInPlace {
@@ -1238,6 +1241,17 @@ async fn plan_scratch(
             ..e.clone()
         })
         .collect();
+    // Same mounts as the source (fresh volumes of the copy's own name), no dependencies.
+    let volumes: Vec<maurice_db::VolumeRow> = subj
+        .full
+        .volumes
+        .iter()
+        .map(|v| maurice_db::VolumeRow {
+            id: Uuid::now_v7(),
+            service_id: new_id,
+            ..v.clone()
+        })
+        .collect();
     let new_full = maurice_db::ServiceFull {
         service: service.clone(),
         project: subj.full.project.clone(),
@@ -1245,6 +1259,8 @@ async fn plan_scratch(
         ports: ports.clone(),
         env: env.clone(),
         routes: vec![],
+        depends_on: vec![],
+        volumes: volumes.clone(),
     };
     let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
     let mut core = loaded.core();
@@ -1300,6 +1316,7 @@ async fn plan_scratch(
             units,
             unit,
             image,
+            volumes,
         },
     };
     store_plan(state, p, subj.ws.id, payload, changes, vec![]).await
@@ -1425,6 +1442,7 @@ pub(crate) async fn execute_op(
             units,
             unit,
             image,
+            volumes,
         } => {
             let row = state
                 .store
@@ -1452,6 +1470,8 @@ pub(crate) async fn execute_op(
                     env,
                     units,
                     running_unit: None,
+                    depends_on: vec![],
+                    volumes: Some(volumes),
                 },
                 events,
             ))
@@ -1468,6 +1488,7 @@ pub(crate) async fn execute_op(
                     image,
                     build: None,
                     noop: false,
+                    dependencies: vec![],
                 },
                 events,
             ))

@@ -202,6 +202,124 @@ pub async fn start_and_settle(
     }
 }
 
+/// How a job's run ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobOutcome {
+    /// Exited 0.
+    pub succeeded: bool,
+    pub status: UnitStatus,
+    /// Error of the start job (a failed oneshot fails its job), kept for the log.
+    pub job_error: Option<String>,
+    /// Why the run counts as failed (`None` when it succeeded).
+    pub reason: Option<String>,
+}
+
+/// A job unit (`Type=oneshot`, `RemainAfterExit=yes`) after its start job: `Some(true)`
+/// once it exited 0, `Some(false)` once it failed, `None` while it still runs.
+/// `inactive` is what a successful oneshot without `RemainAfterExit=` settles in, so it
+/// counts as success unless the start job itself failed.
+pub fn job_verdict(st: &UnitStatus, job_failed: bool) -> Option<bool> {
+    match (st.active_state.as_str(), st.sub_state.as_str()) {
+        ("active", "exited") => Some(true),
+        ("failed", _) => Some(false),
+        ("inactive", _) => Some(!job_failed),
+        _ => None,
+    }
+}
+
+/// Run a job unit once and wait for its exit. `restart` re-runs a oneshot that a
+/// previous run left `active (exited)`, where `start` would do nothing; the job
+/// returns when the container has exited. A run that outlives `timeout` (systemd's
+/// own `TimeoutStartSec=` normally ends it first) is reported as failed.
+pub async fn run_job(
+    agent: &dyn Agent,
+    user: &UserRef,
+    unit: &str,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<JobOutcome, AgentError> {
+    if let Err(e) = agent.reset_failed(user, unit).await {
+        tracing::debug!(unit, error = %e, "reset-failed");
+    }
+    let t0 = tokio::time::Instant::now();
+    let job_error = match agent.restart_unit(user, unit).await {
+        Ok(()) => None,
+        Err(e @ (AgentError::Refused(_) | AgentError::NoSuchUser(_))) => return Err(e),
+        Err(e) => Some(e.to_string()),
+    };
+    loop {
+        let st = agent.unit_status(user, unit).await?;
+        if let Some(ok) = job_verdict(&st, job_error.is_some()) {
+            let reason = (!ok).then(|| match &job_error {
+                Some(e) => format!("the job failed: {e}"),
+                None => format!("the job ended {} ({})", st.active_state, st.sub_state),
+            });
+            return Ok(JobOutcome {
+                succeeded: ok,
+                status: st,
+                job_error,
+                reason,
+            });
+        }
+        if tokio::time::Instant::now() - t0 >= timeout {
+            return Ok(JobOutcome {
+                succeeded: false,
+                reason: Some(format!(
+                    "still {} ({}) after {}s",
+                    st.active_state,
+                    st.sub_state,
+                    timeout.as_secs()
+                )),
+                status: st,
+                job_error,
+            });
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// Wait until a dependency satisfies `condition` (`started` or `healthy`), at most
+/// `timeout`. Fails at once when waiting cannot help (the unit is down, or its health
+/// check reports unhealthy), with the reason.
+pub async fn wait_ready(
+    agent: &dyn Agent,
+    user: &UserRef,
+    unit: &str,
+    stem: &str,
+    condition: maurice_core::DependencyCondition,
+    timeout: Duration,
+    poll: Duration,
+) -> Result<Result<(), String>, AgentError> {
+    use maurice_core::deps::{Observed, Readiness, readiness};
+    let t0 = tokio::time::Instant::now();
+    loop {
+        let st = agent.unit_status(user, unit).await?;
+        let health = if condition == maurice_core::DependencyCondition::Healthy
+            && st.active_state == "active"
+        {
+            agent.container_health(user, stem).await.unwrap_or_default()
+        } else {
+            None
+        };
+        let r = readiness(
+            condition,
+            &Observed {
+                active_state: &st.active_state,
+                sub_state: &st.sub_state,
+                health: health.as_deref(),
+            },
+        );
+        match r {
+            Readiness::Ready => return Ok(Ok(())),
+            Readiness::NotReady(why) => return Ok(Err(why)),
+            Readiness::Pending(why) if tokio::time::Instant::now() - t0 >= timeout => {
+                return Ok(Err(format!("{why} after {}s", timeout.as_secs())));
+            }
+            Readiness::Pending(_) => tokio::time::sleep(poll).await,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +334,8 @@ mod tests {
         last: Mutex<(&'static str, &'static str, u32)>,
         job_fails: bool,
         calls: Mutex<Vec<String>>,
+        /// Health readings, the last one repeating.
+        health: Mutex<VecDeque<&'static str>>,
     }
 
     impl Scripted {
@@ -229,6 +349,7 @@ mod tests {
                 last: Mutex::new(("inactive", "dead", 0)),
                 job_fails,
                 calls: Mutex::new(vec![]),
+                health: Mutex::new(VecDeque::new()),
             }
         }
         fn calls(&self) -> Vec<String> {
@@ -318,7 +439,13 @@ mod tests {
             _: &UserRef,
             _: &str,
         ) -> maurice_agent::Result<Option<String>> {
-            unimplemented!()
+            let mut q = self.health.lock().unwrap();
+            let h = if q.len() > 1 {
+                q.pop_front()
+            } else {
+                q.front().copied()
+            };
+            Ok(h.map(str::to_string))
         }
         async fn build_image(
             &self,
@@ -592,6 +719,125 @@ mod tests {
             .unwrap();
         assert!(out.healthy);
         assert_eq!(a.calls(), ["reset-failed", "restart"]);
+    }
+
+    #[tokio::test]
+    async fn job_that_exits_zero_succeeds_and_is_rerun_with_restart() {
+        // Left `active (exited)` by its previous run: `restart` runs it again.
+        let a = Scripted::new(false, &[("active", "exited")]);
+        let ms = Duration::from_millis(1);
+        let out = run_job(
+            &a,
+            &user(),
+            "dev-migrate.service",
+            Duration::from_secs(1),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert!(out.succeeded, "{out:?}");
+        assert_eq!(a.calls(), ["reset-failed", "restart"]);
+    }
+
+    #[tokio::test]
+    async fn job_that_exits_non_zero_fails() {
+        let a = Scripted::new(true, &[("failed", "failed")]);
+        let ms = Duration::from_millis(1);
+        let out = run_job(
+            &a,
+            &user(),
+            "dev-migrate.service",
+            Duration::from_secs(1),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert!(!out.succeeded);
+        assert!(out.reason.unwrap().contains("the job failed"));
+    }
+
+    #[tokio::test]
+    async fn job_still_running_at_the_deadline_fails() {
+        let a = Scripted::new(false, &[("activating", "start")]);
+        let ms = Duration::from_millis(1);
+        let out = run_job(
+            &a,
+            &user(),
+            "dev-migrate.service",
+            Duration::from_millis(20),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert!(!out.succeeded);
+        assert!(out.reason.unwrap().starts_with("still activating"));
+    }
+
+    #[test]
+    fn job_verdicts() {
+        let st = |a: &str, s: &str| UnitStatus {
+            unit: "j".into(),
+            active_state: a.into(),
+            sub_state: s.into(),
+            since_unix: None,
+            n_restarts: None,
+        };
+        assert_eq!(job_verdict(&st("active", "exited"), false), Some(true));
+        assert_eq!(job_verdict(&st("failed", "failed"), true), Some(false));
+        assert_eq!(job_verdict(&st("inactive", "dead"), false), Some(true));
+        assert_eq!(job_verdict(&st("inactive", "dead"), true), Some(false));
+        assert_eq!(job_verdict(&st("activating", "start"), false), None);
+        // A container that keeps running is not done: Quadlet did not make it a oneshot.
+        assert_eq!(job_verdict(&st("active", "running"), false), None);
+    }
+
+    #[tokio::test]
+    async fn waits_for_a_dependency_to_turn_healthy() {
+        use maurice_core::DependencyCondition::{Healthy, Started};
+        let ms = Duration::from_millis(1);
+        let a = Scripted::new(false, &[("activating", "start"), ("active", "running")]);
+        *a.health.lock().unwrap() = ["starting", "starting", "healthy"].into();
+        let r = wait_ready(
+            &a,
+            &user(),
+            "dev-db.service",
+            "dev-db",
+            Healthy,
+            Duration::from_secs(1),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r, Ok(()));
+        // Down: no point in waiting.
+        let a = Scripted::new(false, &[("failed", "failed")]);
+        let r = wait_ready(
+            &a,
+            &user(),
+            "dev-db.service",
+            "dev-db",
+            Started,
+            Duration::from_secs(30),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r, Err("it is failed (failed)".into()));
+        // Never healthy within the time.
+        let a = Scripted::new(false, &[("active", "running")]);
+        *a.health.lock().unwrap() = ["starting"].into();
+        let r = wait_ready(
+            &a,
+            &user(),
+            "dev-db.service",
+            "dev-db",
+            Healthy,
+            Duration::from_millis(20),
+            ms,
+        )
+        .await
+        .unwrap();
+        assert!(r.unwrap_err().ends_with("after 0s"));
     }
 
     #[test]

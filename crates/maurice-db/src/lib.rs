@@ -298,10 +298,38 @@ pub struct ServiceRow {
     /// Backup a scratch copy was restored from (0007); such a service is disposable.
     #[serde(default)]
     pub restored_from: Option<Uuid>,
+    /// `maurice_core::Hardening` as JSON; `{}` = none (0009).
+    #[serde(default = "empty_object")]
+    pub hardening: serde_json::Value,
 }
 
 fn empty_array() -> serde_json::Value {
     serde_json::Value::Array(vec![])
+}
+
+fn empty_object() -> serde_json::Value {
+    serde_json::Value::Object(Default::default())
+}
+
+/// A `depends_on` entry with the name of the service it points at.
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+pub struct ServiceDepRow {
+    pub service_id: Uuid,
+    pub depends_on_id: Uuid,
+    /// Name of the dependency, joined in when read.
+    pub depends_on: String,
+    /// `started`, `healthy` or `completed`.
+    pub condition: String,
+}
+
+/// A named volume of a service.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, Serialize, Deserialize)]
+pub struct VolumeRow {
+    pub id: Uuid,
+    pub service_id: Uuid,
+    pub name: String,
+    pub target: String,
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
@@ -382,6 +410,13 @@ pub struct ServiceFull {
     pub env: Vec<EnvVarRow>,
     /// Edge routes of this service with their domains.
     pub routes: Vec<(RouteRow, Vec<DomainRow>)>,
+    /// `depends_on`, in declared order (0009).
+    #[serde(default)]
+    pub depends_on: Vec<ServiceDepRow>,
+    /// Declared volumes, in declared order; a stateful service without any mounts the
+    /// conventional `data` volume (0009).
+    #[serde(default)]
+    pub volumes: Vec<VolumeRow>,
 }
 
 impl Store {
@@ -533,6 +568,21 @@ impl Store {
             .await?;
             routes.push((r, domains));
         }
+        let depends_on = sqlx::query_as::<_, ServiceDepRow>(
+            "select d.service_id, d.depends_on_id, t.name as depends_on, d.condition
+             from service_deps d join services t on t.id = d.depends_on_id
+             where d.service_id = $1 order by d.position, t.name",
+        )
+        .bind(s.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let volumes = sqlx::query_as::<_, VolumeRow>(
+            "select id, service_id, name, target, read_only from volumes
+             where service_id = $1 order by position, name",
+        )
+        .bind(s.id)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(ServiceFull {
             service: s,
             project,
@@ -540,27 +590,78 @@ impl Store {
             ports,
             env,
             routes,
+            depends_on,
+            volumes,
         })
     }
 
-    /// Replace a service definition (rows for service, ports, env) in one transaction.
+    /// Replace a service's `depends_on` and, when given, its volumes. `None` keeps the
+    /// volume rows as they are (plans made before 0009 carry none). Runs in the
+    /// caller's transaction.
+    async fn replace_deps_and_volumes(
+        tx: &mut sqlx::PgConnection,
+        service_id: Uuid,
+        deps: &[ServiceDepRow],
+        volumes: Option<&[VolumeRow]>,
+    ) -> anyhow::Result<()> {
+        sqlx::query("delete from service_deps where service_id = $1")
+            .bind(service_id)
+            .execute(&mut *tx)
+            .await?;
+        for (i, d) in deps.iter().enumerate() {
+            sqlx::query(
+                "insert into service_deps (service_id, depends_on_id, condition, position) values ($1, $2, $3, $4)",
+            )
+            .bind(service_id)
+            .bind(d.depends_on_id)
+            .bind(&d.condition)
+            .bind(i as i32)
+            .execute(&mut *tx)
+            .await?;
+        }
+        if let Some(volumes) = volumes {
+            sqlx::query("delete from volumes where service_id = $1")
+                .bind(service_id)
+                .execute(&mut *tx)
+                .await?;
+            for (i, v) in volumes.iter().enumerate() {
+                sqlx::query(
+                    "insert into volumes (id, service_id, name, target, read_only, position) values ($1, $2, $3, $4, $5, $6)",
+                )
+                .bind(v.id)
+                .bind(service_id)
+                .bind(&v.name)
+                .bind(&v.target)
+                .bind(v.read_only)
+                .bind(i as i32)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace a service definition (rows for service, ports, env, dependencies and,
+    /// when given, volumes) in one transaction.
     pub async fn upsert_service(
         &self,
         s: &ServiceRow,
         ports: &[PortRow],
         env: &[EnvVarRow],
+        deps: &[ServiceDepRow],
+        volumes: Option<&[VolumeRow]>,
     ) -> anyhow::Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
-               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target, restored_from)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target, restored_from, hardening)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
              on conflict (id) do update set project_id = excluded.project_id, kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
                isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
                health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,
                health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits,
-               build_inputs = excluded.build_inputs, build_target = excluded.build_target",
+               build_inputs = excluded.build_inputs, build_target = excluded.build_target, hardening = excluded.hardening",
             // `restored_from` is set once, when the scratch copy is created; an upsert
             // of the copy later keeps it.
         )
@@ -588,6 +689,7 @@ impl Store {
         .bind(&s.build_inputs)
         .bind(&s.build_target)
         .bind(s.restored_from)
+        .bind(&s.hardening)
         .execute(&mut *tx)
         .await?;
         sqlx::query("delete from ports where service_id = $1")
@@ -620,6 +722,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        Self::replace_deps_and_volumes(&mut tx, s.id, deps, volumes).await?;
         tx.commit().await?;
         Ok(())
     }

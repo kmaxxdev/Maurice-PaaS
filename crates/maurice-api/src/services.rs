@@ -128,6 +128,12 @@ pub enum PlanPayload {
         units: Vec<UnitText>,
         /// Unit of this service to restart if it is already running.
         running_unit: Option<String>,
+        /// `depends_on` (0009; plans made before it carry none).
+        #[serde(default)]
+        depends_on: Vec<maurice_db::ServiceDepRow>,
+        /// Declared volumes; `None` keeps the stored ones.
+        #[serde(default)]
+        volumes: Option<Vec<maurice_db::VolumeRow>>,
     },
     /// Start or restart from the current units; for build sources, clone and build first.
     DeployService {
@@ -142,6 +148,9 @@ pub enum PlanPayload {
         /// changes nothing. Plans stored before this field always deploy.
         #[serde(default)]
         noop: bool,
+        /// Jobs to run and dependencies to wait for before the service starts.
+        #[serde(default)]
+        dependencies: Vec<crate::deploy_deps::DependencyStep>,
     },
     DeleteService {
         workspace_id: Uuid,
@@ -670,8 +679,14 @@ fn deploy_changes(
     ws: &WorkspaceRow,
     t: &Target,
     image: &str,
+    is_job: bool,
 ) -> Vec<StoredChange> {
     use crate::deploy_plan::Runtime;
+    let job = if is_job {
+        " (job: runs to completion)"
+    } else {
+        ""
+    };
     let line = |kind: &str, target: String, diff: String| StoredChange {
         kind: kind.into(),
         target,
@@ -704,12 +719,12 @@ fn deploy_changes(
         )),
         Runtime::Start(why) => out.push(line(
             "start_unit",
-            format!("{} ← {image} ({why})", t.unit),
+            format!("{}{job} ← {image} ({why})", t.unit),
             String::new(),
         )),
         Runtime::Restart(why) => out.push(line(
             "restart_unit",
-            format!("{} ← {image} ({why})", t.unit),
+            format!("{}{job} ← {image} ({why})", t.unit),
             String::new(),
         )),
     }
@@ -1575,6 +1590,25 @@ impl Services for ServicesSvc {
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
         }
+        // Dependencies resolve within the environment; unknown names stay in the model
+        // below so the validator reports them.
+        let same_env_id = |n: &str| {
+            loaded
+                .services
+                .iter()
+                .find(|s| s.service.name == n && s.service.environment_id == environment_id)
+                .map(|s| s.service.id)
+        };
+        let depends_on = model_map::deps_from_proto(&svc, service_id, &same_env_id)
+            .map_err(|e| invalid(e.to_string()))?;
+        // No volumes in the request keeps an existing service's volumes, so a client that
+        // does not know about them cannot unmount a database's data by omission.
+        let volumes = match model_map::volumes_from_proto(&svc, service_id)
+            .map_err(|e| invalid(e.to_string()))?
+        {
+            v if v.is_empty() && existing.is_some() => None,
+            v => Some(v),
+        };
         // Store only what the operator set: the default for well-known images is
         // computed at render time. A value equal to a default that older versions
         // stored (a client may round-trip it) counts as unset.
@@ -1602,8 +1636,15 @@ impl Services for ServicesSvc {
             ports: ports.clone(),
             env: env_vars.clone(),
             routes: existing.map(|e| e.routes.clone()).unwrap_or_default(),
+            depends_on: depends_on.clone(),
+            volumes: match (&volumes, existing) {
+                (Some(v), _) => v.clone(),
+                (None, Some(e)) => e.volumes.clone(),
+                (None, None) => vec![],
+            },
         };
-        let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        let mut core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        core_svc.depends_on = model_map::deps_to_core(&svc);
         let core_env_model = match core.environments.iter_mut().find(|e| e.env == env) {
             Some(e) => e,
             None => {
@@ -1648,6 +1689,20 @@ impl Services for ServicesSvc {
 
         // Host ports are global: refuse bindings already published by another service anywhere.
         let mut findings = findings;
+        // A volume left out is unmounted, never deleted.
+        if let Some(e) = existing {
+            let old = model_map::service_to_core(e, &loaded.secret_podman_name());
+            findings.extend(
+                maurice_core::hardening::volume_changes(
+                    env,
+                    &row.name,
+                    &old.volumes,
+                    &core_svc.volumes,
+                )
+                .iter()
+                .map(StoredFinding::from),
+            );
+        }
         for pr in self
             .state
             .store
@@ -1743,7 +1798,9 @@ impl Services for ServicesSvc {
                 destructive: false,
             });
         }
+        // A job is not restarted by a definition change: it runs on its next deploy.
         let running = existing.is_some()
+            && core_svc.kind != maurice_core::ServiceKind::Job
             && self
                 .state
                 .agent
@@ -1783,6 +1840,8 @@ impl Services for ServicesSvc {
                 .iter()
                 .any(|c| c.kind == "restart_unit")
                 .then_some(unit),
+            depends_on,
+            volumes,
         };
         Response::ok(store_plan(&self.state, &p, wid, payload, changes, findings).await?)
     }
@@ -1889,6 +1948,12 @@ impl Services for ServicesSvc {
                 image
             }
         };
+        // Dependencies first: jobs to run, conditions to wait for (see `deploy_deps`).
+        // They come before the runtime decision, so its lines follow theirs.
+        let deps =
+            crate::deploy_deps::plan(&self.state, &loaded, &core, t.env, &core_svc.name).await;
+        changes.extend(deps.changes);
+        findings.extend(deps.findings);
         let mut noop = false;
         let mut runtime_lines = None;
         if image_known {
@@ -1923,7 +1988,14 @@ impl Services for ServicesSvc {
                         build.as_ref().is_some_and(|b| b.force),
                     ));
                     noop = decision.is_noop();
-                    runtime_lines = Some(deploy_changes(&decision, &host, &loaded.ws, &t, &image));
+                    runtime_lines = Some(deploy_changes(
+                        &decision,
+                        &host,
+                        &loaded.ws,
+                        &t,
+                        &image,
+                        core_svc.kind == maurice_core::ServiceKind::Job,
+                    ));
                 }
             }
         }
@@ -1936,6 +2008,7 @@ impl Services for ServicesSvc {
             image,
             build,
             noop,
+            dependencies: deps.steps,
         };
         Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, findings).await?)
     }
@@ -2019,6 +2092,31 @@ impl Services for ServicesSvc {
                 unit_files.push(v.file_name);
             }
         }
+        // Dependents lose the dependency (their `depends_on` entry goes with it).
+        let dependents: Vec<String> = core
+            .environment(t.env)
+            .map(|e| {
+                e.services()
+                    .filter(|s| s.depends_on.iter().any(|d| d.service == full.service.name))
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let findings: Vec<StoredFinding> = if dependents.is_empty() {
+            vec![]
+        } else {
+            vec![StoredFinding {
+                severity: "warning".into(),
+                code: "delete.has_dependents".into(),
+                message: format!(
+                    "{} depend{} on '{}'; their depends_on entry is dropped with it",
+                    dependents.join(", "),
+                    if dependents.len() == 1 { "s" } else { "" },
+                    full.service.name
+                ),
+                target: format!("service:{}", full.service.name),
+            }]
+        };
         let payload = PlanPayload::DeleteService {
             workspace_id: loaded.ws.id,
             environment: t.env.to_string(),
@@ -2028,7 +2126,7 @@ impl Services for ServicesSvc {
             purge_volumes: policy != VolumePolicy::Keep,
             volumes,
         };
-        Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, vec![]).await?)
+        Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, findings).await?)
     }
 
     async fn restart(
@@ -2701,6 +2799,8 @@ pub(crate) async fn execute(
             env,
             units,
             running_unit,
+            depends_on,
+            volumes,
         } => {
             let ws = state
                 .store
@@ -2734,7 +2834,10 @@ pub(crate) async fn execute(
                 STARTED,
                 format!("saving {environment}/{}", service.name),
             ));
-            state.store.upsert_service(&service, &ports, &env).await?;
+            state
+                .store
+                .upsert_service(&service, &ports, &env, &depends_on, volumes.as_deref())
+                .await?;
             // The network unit is shared by the environment; writing it is idempotent.
             let env_kind = CoreEnv::parse(&environment)
                 .ok_or_else(|| anyhow::anyhow!("unknown environment '{environment}'"))?;
@@ -2799,6 +2902,7 @@ pub(crate) async fn execute(
             image,
             build,
             noop,
+            dependencies,
         } => {
             let ws = state
                 .store
@@ -2877,6 +2981,7 @@ pub(crate) async fn execute(
             // Re-render the container unit with the image to run and mark it enabled, so it
             // comes back after a reboot. Units of never-deployed services carry no [Install].
             let settle;
+            let is_job;
             {
                 let loaded = load(state, workspace_id)
                     .await
@@ -2897,6 +3002,7 @@ pub(crate) async fn execute(
                 let version = maurice_quadlet::image_version(&image);
                 let units = render_units(&core, env, svc, &image, &version, true)
                     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+                is_job = svc.kind == maurice_core::ServiceKind::Job;
                 settle = crate::settle::SettleConfig::for_health(match svc.health_cmd.as_deref() {
                     None | Some(maurice_core::HEALTH_CMD_NONE) => None,
                     Some(_) => Some(svc.health.worst_case_secs()),
@@ -2942,6 +3048,45 @@ pub(crate) async fn execute(
                 let r = crate::edge::sync_workspace_edge(state, workspace_id).await?;
                 events.push(event(idx, DONE, r));
                 idx += 1;
+            }
+            if !dependencies.is_empty() {
+                crate::deploy_deps::run_steps(
+                    state,
+                    plan_id,
+                    workspace_id,
+                    &user,
+                    &dependencies,
+                    events,
+                    idx,
+                )
+                .await?;
+                idx += 1;
+            }
+            if is_job {
+                return crate::deploy_deps::finish_job(
+                    state,
+                    &user,
+                    &unit,
+                    DeploymentRow {
+                        id: Uuid::now_v7(),
+                        service_id,
+                        plan_id,
+                        image_digest: image.clone(),
+                        git_sha,
+                        status: "starting".into(),
+                        started_at: OffsetDateTime::now_utc(),
+                        finished_at: None,
+                        input_hash: build.as_ref().and_then(|b| b.input_hash.clone()),
+                        inputs: build.as_ref().and_then(|b| b.inputs.clone()),
+                        input_commit: build.as_ref().and_then(|b| b.input_commit.clone()),
+                        image_ref: Some(image.clone()),
+                        build_reused: built.as_ref().map(|b| b.reused),
+                        base_digests: None,
+                    },
+                    events,
+                    idx,
+                )
+                .await;
             }
             let dep_id = Uuid::now_v7();
             let started = OffsetDateTime::now_utc();
@@ -3308,6 +3453,8 @@ mod tests {
             command: vec![],
             ulimits: vec![],
             routes: vec![],
+            depends_on: vec![],
+            hardening: maurice_core::Hardening::default(),
         }
     }
 
@@ -3370,6 +3517,25 @@ mod tests {
         let other = deployment("localhost/shop/dev/web:a732268fc93d", None);
         let (image, _) = upsert_image(&svc, "shop", "web", Some(&other));
         assert_eq!(image, "localhost/shop/web/api:pending");
+    }
+
+    #[test]
+    fn plans_stored_before_dependencies_still_load() {
+        let old = serde_json::json!({
+            "kind": "deploy_service",
+            "workspace_id": Uuid::nil(),
+            "environment": "dev",
+            "service_id": Uuid::nil(),
+            "unit": "dev-api.service",
+            "image": "docker.io/library/nginx:1",
+            "build": null
+        });
+        match serde_json::from_value::<super::PlanPayload>(old).unwrap() {
+            super::PlanPayload::DeployService { dependencies, .. } => {
+                assert!(dependencies.is_empty())
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

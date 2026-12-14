@@ -1,0 +1,20 @@
+{
+  "name": "api",
+  "kind": "SERVICE_KIND_STATELESS",
+  "imageRef": "docker.io/library/nginx:1.27-alpine",
+  "ports": [{ "containerPort": 80 }],
+  "dependsOn": [
+    { "service": "postgres", "condition": "DEPENDENCY_CONDITION_HEALTHY" },
+    { "service": "migrate", "condition": "DEPENDENCY_CONDITION_COMPLETED" }
+  ],
+  "volumes": [{ "name": "uploads", "target": "/srv/uploads" }],
+  "hardening": {
+    "readOnly": true,
+    "tmpfs": ["/var/cache/nginx", "/run:size=8m"],
+    "capDrop": ["all"],
+    "capAdd": ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID"],
+    "noNewPrivileges": true,
+    "init": true,
+    "stopGracePeriod": "30s"
+  }
+}
