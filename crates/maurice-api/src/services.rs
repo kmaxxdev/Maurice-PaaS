@@ -1804,6 +1804,9 @@ impl Services for ServicesSvc {
         let unit = t.unit.clone();
         let mut changes = Vec::new();
         let mut build = None;
+        // False when the image cannot be known (no repository, inputs that do not
+        // hash): the plan then shows the finding and nothing it could not do.
+        let mut image_known = true;
         let image = match &core_svc.source {
             maurice_core::Source::Image { reference } => reference.clone(),
             maurice_core::Source::Build {
@@ -1819,15 +1822,18 @@ impl Services for ServicesSvc {
                     &core_svc.name,
                 );
                 match full.project.git_repo.as_deref().filter(|r| !r.is_empty()) {
-                    None => findings.push(StoredFinding {
-                        severity: "error".into(),
-                        code: "deploy.no_repository".into(),
-                        message: format!(
-                            "project '{}' has no git repository; set one with `marik project set`",
-                            full.project.name
-                        ),
-                        target: format!("project:{}", full.project.name),
-                    }),
+                    None => {
+                        image_known = false;
+                        findings.push(StoredFinding {
+                            severity: "error".into(),
+                            code: "deploy.no_repository".into(),
+                            message: format!(
+                                "project '{}' has no git repository; set one with `marik project set`",
+                                full.project.name
+                            ),
+                            target: format!("project:{}", full.project.name),
+                        })
+                    }
                     Some(repo) => {
                         let key_secret_name = full
                             .project
@@ -1862,7 +1868,10 @@ impl Services for ServicesSvc {
                         )
                         .await;
                         match planned {
-                            Err(f) => findings.push(f),
+                            Err(f) => {
+                                image_known = false;
+                                findings.push(f);
+                            }
                             Ok(pb) => {
                                 changes.extend(pb.changes);
                                 image = pb.image_ref;
@@ -1875,7 +1884,8 @@ impl Services for ServicesSvc {
             }
         };
         let mut noop = false;
-        {
+        let mut runtime_lines = None;
+        if image_known {
             // Render what the deploy would install and compare it with the host.
             match render_units(
                 &core,
@@ -1907,10 +1917,11 @@ impl Services for ServicesSvc {
                         build.as_ref().is_some_and(|b| b.force),
                     ));
                     noop = decision.is_noop();
-                    changes.extend(deploy_changes(&decision, &host, &loaded.ws, &t, &image));
+                    runtime_lines = Some(deploy_changes(&decision, &host, &loaded.ws, &t, &image));
                 }
             }
         }
+        let changes = crate::deploy_plan::plan_lines(changes, runtime_lines);
         let payload = PlanPayload::DeployService {
             workspace_id: loaded.ws.id,
             environment: t.env.to_string(),

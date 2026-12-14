@@ -8,6 +8,8 @@
 //! renders an unchanged unit. A forced rebuild may produce new content under the same
 //! tag, so it always restarts. A restart without any change is `marik service restart`.
 
+use crate::services::StoredChange;
+
 /// What the planner saw on the host.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Observed<'a> {
@@ -87,9 +89,38 @@ pub(crate) fn decide(o: &Observed<'_>) -> Decision {
     }
 }
 
+/// The lines of a deploy plan: the build decision, then the runtime step. Without a
+/// runtime step (the image could not be known: no repository, inputs that do not
+/// hash, a unit that does not render) the plan carries only what was decided before
+/// the failure; the finding says why, and no `start_unit … ← <image>` line names an
+/// image that was never determined.
+pub(crate) fn plan_lines(
+    build: Vec<StoredChange>,
+    runtime: Option<Vec<StoredChange>>,
+) -> Vec<StoredChange> {
+    let mut lines = build;
+    lines.extend(runtime.unwrap_or_default());
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_input_plan_shows_no_runtime_step() {
+        let lines = plan_lines(vec![], None);
+        assert!(lines.is_empty(), "{lines:?}");
+        let start = StoredChange {
+            kind: "start_unit".into(),
+            target: "dev-api.service ← localhost/acme/shop/api:in-5be0c4d1e8a27f93".into(),
+            diff: String::new(),
+            destructive: false,
+        };
+        let lines = plan_lines(vec![], Some(vec![start]));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].target.contains(":in-"));
+    }
 
     fn seen(
         identical: bool,
