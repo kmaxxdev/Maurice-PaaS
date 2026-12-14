@@ -410,6 +410,7 @@ impl EdgeSvc {
 
     /// Plan: findings from the validator on the would-be model, plus the unit and
     /// config diffs both edges would see.
+    #[allow(clippy::too_many_arguments)]
     async fn plan_edge(
         &self,
         p: &auth::Principal,

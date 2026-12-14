@@ -1180,7 +1180,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 .set(SetSecretRequest {
                     workspace_id,
                     name: name.clone(),
-                    value: value.into(),
+                    value,
                     environment,
                     ..Default::default()
                 })
