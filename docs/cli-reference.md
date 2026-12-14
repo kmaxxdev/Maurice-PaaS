@@ -23,6 +23,7 @@ Commands:
   plan       Plans (through the panel)
   service    Services (through the panel)
   secret     Secrets (through the panel)
+  var        Variables: plain values templates use as ${NAME} (through the panel)
   project    Projects: repositories and deploy keys (through the panel)
   route      Routes and domains on the edges (through the panel)
   backup     Backups of stateful services to S3-compatible storage (through the panel)
@@ -406,6 +407,10 @@ Options:
           Replace the image's command, as shell words: --command 'dragonfly --logtostderr'. An empty string keeps the image's command
       --ulimit <NAME=SOFT[:HARD]>
           Resource limit inside the container, name=soft[:hard]; repeat the flag. Replaces the file's list, e.g. --ulimit memlock=-1:-1
+      --depends-on <NAME[:CONDITION]>
+          Start after another service of the environment, NAME[:started|healthy|completed] (default started); repeat the flag. Replaces the file's list
+      --volume <NAME:/PATH[:ro]>
+          Mount a named volume, NAME:/PATH[:ro]; repeat the flag. Replaces the file's list. Host paths are not accepted
       --input <GLOB>
           Path or glob the image depends on, from the repository root; repeat the flag. Replaces the file's list, e.g. --input 'services/api/**' --input package.json. Without inputs the whole build context counts
       --build-target <BUILD_TARGET>
@@ -558,6 +563,74 @@ Arguments:
 
 Options:
       --env <ENV>        The environment's secret; without it the shared one
+      --server <SERVER>  Panel address for client commands [env: MAURICE_SERVER=] [default: http://127.0.0.1:7700]
+  -h, --help             Print help
+```
+
+### `maurice var`
+
+```text
+Variables: plain values templates use as ${NAME} (through the panel)
+
+Usage: maurice var [OPTIONS] <COMMAND>
+
+Commands:
+  list    List the variables of a workspace, workspace-wide and per environment
+  set     Set a variable. Prints one plan per environment for the services that use it (apply them to rewrite units and restart) and the built services to redeploy
+  delete  Delete a variable; refused while a template needs it
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --server <SERVER>  Panel address for client commands [env: MAURICE_SERVER=] [default: http://127.0.0.1:7700]
+  -h, --help             Print help
+```
+
+#### `maurice var list`
+
+```text
+List the variables of a workspace, workspace-wide and per environment
+
+Usage: maurice var list [OPTIONS] <WORKSPACE>
+
+Arguments:
+  <WORKSPACE>  
+
+Options:
+      --server <SERVER>  Panel address for client commands [env: MAURICE_SERVER=] [default: http://127.0.0.1:7700]
+  -h, --help             Print help
+```
+
+#### `maurice var set`
+
+```text
+Set a variable. Prints one plan per environment for the services that use it (apply them to rewrite units and restart) and the built services to redeploy
+
+Usage: maurice var set [OPTIONS] <WORKSPACE> <NAME> <VALUE>
+
+Arguments:
+  <WORKSPACE>  
+  <NAME>       
+  <VALUE>      May hold {{service.field}} references and other ${NAME}s
+
+Options:
+      --env <ENV>        Scope the variable to one environment; without it the whole workspace sees it
+      --server <SERVER>  Panel address for client commands [env: MAURICE_SERVER=] [default: http://127.0.0.1:7700]
+  -h, --help             Print help
+```
+
+#### `maurice var delete`
+
+```text
+Delete a variable; refused while a template needs it
+
+Usage: maurice var delete [OPTIONS] <WORKSPACE> <NAME>
+
+Arguments:
+  <WORKSPACE>  
+  <NAME>       
+
+Options:
+      --env <ENV>        
       --server <SERVER>  Panel address for client commands [env: MAURICE_SERVER=] [default: http://127.0.0.1:7700]
   -h, --help             Print help
 ```
