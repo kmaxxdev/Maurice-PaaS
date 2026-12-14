@@ -3,9 +3,11 @@
 //! variants come once a CI database exists.
 
 pub mod auth;
+pub mod backups;
 pub mod edge;
 
 pub use auth::{AuditRow, SessionRow, TokenRow, UserRow};
+pub use backups::{BackupJobRow, BackupPolicyRow, BackupRow, BackupTargetRow};
 pub use edge::{DomainRow, HostDomain, RouteFull, RouteRow};
 use serde::{Deserialize, Serialize};
 pub use sqlx::PgPool;

@@ -5,6 +5,7 @@
 //! part that must be correct by construction; the rest of the system renders
 //! or executes what is decided here.
 
+pub mod backup;
 pub mod image;
 pub mod model;
 pub mod refs;
