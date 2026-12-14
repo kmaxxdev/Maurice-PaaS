@@ -128,6 +128,15 @@ pub fn service_from_proto(
                 .filter(|u| !u.is_empty())
                 .collect::<Vec<_>>(),
         ),
+        // Build sources only; patterns are checked by the validator.
+        build_inputs: string_array(
+            &svc.build_inputs
+                .iter()
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty() && source_kind == "build")
+                .collect::<Vec<_>>(),
+        ),
+        build_target: non_empty(&svc.build_target).filter(|_| source_kind == "build"),
         created_at: OffsetDateTime::now_utc(),
     };
     let mut ports = Vec::new();
@@ -259,6 +268,8 @@ pub fn service_to_proto(
         health_start_period: s.health_start_period.clone().unwrap_or_default(),
         command: strings_of(&s.command),
         ulimits: strings_of(&s.ulimits),
+        build_inputs: strings_of(&s.build_inputs),
+        build_target: s.build_target.clone().unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -329,6 +340,8 @@ fn stored_service_to_core(
                 dockerfile: s.dockerfile.clone().unwrap_or_else(|| "Dockerfile".into()),
                 context: s.build_context.clone().unwrap_or_else(|| ".".into()),
                 args: build_args_of(s),
+                inputs: strings_of(&s.build_inputs),
+                target: s.build_target.clone(),
             }
         } else {
             maurice_core::Source::Image {
@@ -558,6 +571,41 @@ mod tests {
     }
 
     #[test]
+    fn build_inputs_round_trip() {
+        let svc = Service {
+            name: "api".into(),
+            kind: ServiceKind::SERVICE_KIND_STATELESS.into(),
+            source: Some(oneof::service::Source::DockerfilePath(
+                "docker/app.Dockerfile".into(),
+            )),
+            build_context: ".".into(),
+            build_inputs: vec![" services/api/** ".into(), "".into(), "package.json".into()],
+            build_target: " runtime ".into(),
+            ..Default::default()
+        };
+        let f = full(&svc);
+        let core = service_to_core(&f, &|_| None);
+        match &core.source {
+            maurice_core::Source::Build { inputs, target, .. } => {
+                assert_eq!(inputs, &["services/api/**", "package.json"]);
+                assert_eq!(target.as_deref(), Some("runtime"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let back = service_to_proto(&f, &|_| None);
+        assert_eq!(back.build_inputs, ["services/api/**", "package.json"]);
+        assert_eq!(back.build_target, "runtime");
+
+        // Image sources keep no build fields.
+        let img = full(&Service {
+            source: Some(oneof::service::Source::ImageRef("nginx".into())),
+            ..svc
+        });
+        assert_eq!(img.service.build_inputs, serde_json::json!([]));
+        assert_eq!(img.service.build_target, None);
+    }
+
+    #[test]
     fn health_default_is_computed_not_stored() {
         let svc = Service {
             name: "db".into(),
@@ -607,11 +655,15 @@ mod tests {
             "health_start_period",
             "command",
             "ulimits",
+            "build_inputs",
+            "build_target",
         ] {
             v.as_object_mut().unwrap().remove(k);
         }
         let row: ServiceRow = serde_json::from_value(v).unwrap();
         assert_eq!(row.command, serde_json::json!([]));
+        assert_eq!(row.build_inputs, serde_json::json!([]));
+        assert_eq!(row.build_target, None);
         assert_eq!(row.health_retries, None);
     }
 }

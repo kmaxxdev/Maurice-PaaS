@@ -286,6 +286,12 @@ pub struct ServiceRow {
     /// `["memlock=-1:-1", …]`.
     #[serde(default = "empty_array")]
     pub ulimits: serde_json::Value,
+    /// `["services/api/**", …]`: input patterns of a build source; empty = the context.
+    #[serde(default = "empty_array")]
+    pub build_inputs: serde_json::Value,
+    /// Dockerfile stage to build.
+    #[serde(default)]
+    pub build_target: Option<String>,
     pub created_at: OffsetDateTime,
 }
 
@@ -336,6 +342,19 @@ pub struct DeploymentRow {
     pub status: String,
     pub started_at: OffsetDateTime,
     pub finished_at: Option<OffsetDateTime>,
+    // Change detection (0005); `None` for image sources and older deployments.
+    #[serde(default)]
+    pub input_hash: Option<String>,
+    #[serde(default)]
+    pub inputs: Option<serde_json::Value>,
+    #[serde(default)]
+    pub input_commit: Option<String>,
+    #[serde(default)]
+    pub image_ref: Option<String>,
+    #[serde(default)]
+    pub build_reused: Option<bool>,
+    #[serde(default)]
+    pub base_digests: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
@@ -529,13 +548,14 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
-               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
              on conflict (id) do update set project_id = excluded.project_id, kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
                isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
                health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,
-               health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits",
+               health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits,
+               build_inputs = excluded.build_inputs, build_target = excluded.build_target",
         )
         .bind(s.id)
         .bind(s.environment_id)
@@ -558,6 +578,8 @@ impl Store {
         .bind(&s.command)
         .bind(&s.ulimits)
         .bind(s.created_at)
+        .bind(&s.build_inputs)
+        .bind(&s.build_target)
         .execute(&mut *tx)
         .await?;
         sqlx::query("delete from ports where service_id = $1")
@@ -693,7 +715,11 @@ impl Store {
     // --- deployments ---
 
     pub async fn insert_deployment(&self, d: &DeploymentRow) -> anyhow::Result<()> {
-        sqlx::query("insert into deployments (id, service_id, plan_id, image_digest, git_sha, status, started_at, finished_at) values ($1, $2, $3, $4, $5, $6, $7, $8)")
+        sqlx::query(
+            "insert into deployments (id, service_id, plan_id, image_digest, git_sha, status, started_at, finished_at,
+               input_hash, inputs, input_commit, image_ref, build_reused, base_digests)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+        )
             .bind(d.id)
             .bind(d.service_id)
             .bind(d.plan_id)
@@ -702,9 +728,28 @@ impl Store {
             .bind(&d.status)
             .bind(d.started_at)
             .bind(d.finished_at)
+            .bind(&d.input_hash)
+            .bind(&d.inputs)
+            .bind(&d.input_commit)
+            .bind(&d.image_ref)
+            .bind(d.build_reused)
+            .bind(&d.base_digests)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Latest healthy deployment of a service: what "unchanged since" compares with.
+    pub async fn latest_healthy_deployment(
+        &self,
+        service_id: Uuid,
+    ) -> anyhow::Result<Option<DeploymentRow>> {
+        Ok(sqlx::query_as::<_, DeploymentRow>(
+            "select * from deployments where service_id = $1 and status = 'healthy' order by started_at desc limit 1",
+        )
+        .bind(service_id)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
     pub async fn latest_deployment(

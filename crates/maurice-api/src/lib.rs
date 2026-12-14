@@ -6,6 +6,7 @@ pub mod proto {
 }
 
 pub mod auth;
+mod build_plan;
 pub mod crypto;
 pub mod edge;
 pub mod exec;

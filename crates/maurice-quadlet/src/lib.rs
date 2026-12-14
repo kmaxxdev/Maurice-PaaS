@@ -414,6 +414,8 @@ mod tests {
             name: "web".into(),
             kind: ServiceKind::Stateless,
             source: Source::Build {
+                inputs: vec![],
+                target: None,
                 dockerfile: "Dockerfile".into(),
                 context: ".".into(),
                 args: Default::default(),

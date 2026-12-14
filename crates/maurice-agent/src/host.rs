@@ -4,9 +4,10 @@
 //! argument is validated before it reaches a command line, and no command is
 //! ever composed from free text.
 
+use crate::git::{GitExec, Mirror};
 use crate::{
     Agent, AgentError, BuildResult, BuildSpec, ContainerStats, EXEC_OUTPUT_LIMIT, ExecOutput,
-    JournalLine, NewUser, Result, UnitStatus, UserRef,
+    GitRepo, JournalLine, NewUser, Result, TreeEntry, UnitStatus, UserRef,
 };
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -14,16 +15,65 @@ use tokio::process::Command;
 
 /// Where Quadlet looks for user units, relative to the user's home.
 const QUADLET_DIR: &str = ".config/containers/systemd";
+/// Project mirrors (`<project>.git`) and exported build trees, relative to the home.
+const MIRROR_DIR: &str = ".cache/maurice/git";
+const BUILDS_DIR: &str = ".cache/maurice/builds";
+
+/// Runs the mirror's commands as a workspace user, through its user manager.
+struct UserExec<'a> {
+    agent: &'a HostAgent,
+    user: &'a UserRef,
+}
+
+#[async_trait]
+impl GitExec for UserExec<'_> {
+    async fn git(&self, env: &[String], args: &[&str], stdin: &[u8]) -> Result<Vec<u8>> {
+        let mut flags = Vec::new();
+        for e in env {
+            flags.push("-E");
+            flags.push(e.as_str());
+        }
+        let mut full = vec!["git"];
+        full.extend_from_slice(args);
+        let out = self
+            .agent
+            .run_as_user_output(self.user, &flags, &full, stdin)
+            .await?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(AgentError::Host(format!(
+                "git {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    async fn run(&self, program: &str, args: &[&str]) -> Result<()> {
+        let mut full = vec![program];
+        full.extend_from_slice(args);
+        self.agent
+            .run_as_user_env(self.user, &[], &full, b"")
+            .await
+            .map(drop)
+    }
+}
 
 pub struct HostAgent {
     /// Shell for workspace users; they never log in interactively.
     pub nologin: PathBuf,
+    /// One lock per project mirror (`user/mirror`): fetches and exports that write to
+    /// it run one at a time.
+    mirror_locks:
+        std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl Default for HostAgent {
     fn default() -> Self {
         Self {
             nologin: PathBuf::from("/usr/sbin/nologin"),
+            mirror_locks: Default::default(),
         }
     }
 }
@@ -270,6 +320,72 @@ impl HostAgent {
         }
     }
 
+    /// The mirror of a project for a verified workspace user, with the environment its
+    /// git commands need. A deploy key is written to `~/.config/maurice/keys/<mirror>`
+    /// (mode 0600) and used through `GIT_SSH_COMMAND`, as builds always did.
+    async fn mirror<'a>(
+        &'a self,
+        user: &'a UserRef,
+        repo: &GitRepo,
+    ) -> Result<(Mirror<'a>, PathBuf)> {
+        crate::git::validate_name(&repo.mirror)?;
+        crate::git::validate_url(&repo.url)?;
+        let (gid, home) = self.home_of(user).await?;
+        ensure_user_dirs(
+            &home,
+            user.uid,
+            gid,
+            &[".cache", ".cache/maurice", MIRROR_DIR, BUILDS_DIR],
+        )
+        .await?;
+        let mut env: Vec<String> = vec!["GIT_TERMINAL_PROMPT=0".into()];
+        if let Some(key) = &repo.ssh_key {
+            use std::os::unix::fs::PermissionsExt;
+            let keys = home.join(".config/maurice/keys");
+            tokio::fs::create_dir_all(&keys)
+                .await
+                .map_err(|e| AgentError::Host(e.to_string()))?;
+            let key_path = keys.join(&repo.mirror);
+            // Every mirror operation passes the key; rewrite it only when it changed, so
+            // a concurrent ssh never reads a half-written file.
+            if tokio::fs::read(&key_path).await.ok().as_deref() != Some(key.as_slice()) {
+                let tmp = keys.join(format!(".{}.tmp", repo.mirror));
+                tokio::fs::write(&tmp, key)
+                    .await
+                    .map_err(|e| AgentError::Host(e.to_string()))?;
+                tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                    .await
+                    .map_err(|e| AgentError::Host(e.to_string()))?;
+                tokio::fs::rename(&tmp, &key_path)
+                    .await
+                    .map_err(|e| AgentError::Host(e.to_string()))?;
+            }
+            chown_recursive(&home.join(".config/maurice"), user.uid, gid).await?;
+            env.push(format!(
+                "GIT_SSH_COMMAND=ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
+                key_path.display()
+            ));
+        }
+        let dir = home.join(MIRROR_DIR).join(format!("{}.git", repo.mirror));
+        let exec = UserExec { agent: self, user };
+        Ok((
+            Mirror::new(exec, dir.to_string_lossy().into_owned(), env),
+            home,
+        ))
+    }
+
+    /// Hold while writing to a mirror (clone, fetch, filling in blobs).
+    async fn lock_mirror(&self, user: &UserRef, mirror: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .mirror_locks
+            .lock()
+            .expect("mirror locks")
+            .entry(format!("{}/{mirror}", user.name))
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+
     /// `(gid, quadlet dir)` of a verified workspace user.
     async fn quadlet_dir(&self, user: &UserRef) -> Result<(u32, PathBuf)> {
         let (gid, home) = self.home_of(user).await?;
@@ -464,25 +580,6 @@ fn validate_rel_path(p: &str) -> Result<()> {
         Err(AgentError::Refused(format!(
             "invalid repository path '{p}'"
         )))
-    }
-}
-
-fn validate_image_name(name: &str) -> Result<()> {
-    let ok = !name.is_empty()
-        && name.len() <= 200
-        && name.bytes().all(|b| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || b == b'/'
-                || b == b'-'
-                || b == b'.'
-                || b == b'_'
-        })
-        && !name.contains(':');
-    if ok {
-        Ok(())
-    } else {
-        Err(AgentError::Refused(format!("invalid image name '{name}'")))
     }
 }
 
@@ -688,79 +785,17 @@ impl Agent for HostAgent {
         validate_checkout_name(&spec.checkout)?;
         validate_rel_path(&spec.dockerfile)?;
         validate_rel_path(&spec.context)?;
-        validate_image_name(&spec.image)?;
-        if spec.git_ref.is_empty() || spec.git_ref.starts_with('-') || spec.git_ref.contains("..") {
-            return Err(AgentError::Refused(format!(
-                "invalid git ref '{}'",
-                spec.git_ref
-            )));
+        crate::validate_image_ref(&spec.image_ref)?;
+        crate::git::validate_sha(&spec.commit)?;
+        if let Some(t) = &spec.target
+            && (t.is_empty()
+                || t.starts_with('-')
+                || !t
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')))
+        {
+            return Err(AgentError::Refused(format!("invalid build target '{t}'")));
         }
-        if spec.repo.starts_with('-') || spec.repo.chars().any(char::is_whitespace) {
-            return Err(AgentError::Refused("invalid repository url".into()));
-        }
-        let (gid, home) = self.home_of(user).await?;
-        let builds = home.join(".cache/maurice/builds");
-        let dir = builds.join(&spec.checkout);
-        tokio::fs::create_dir_all(&builds)
-            .await
-            .map_err(|e| AgentError::Host(e.to_string()))?;
-        chown_recursive(&home.join(".cache"), user.uid, gid).await?;
-
-        // Deploy key, if any, lives in the user's home with mode 0600.
-        let mut git_env: Vec<String> = vec!["GIT_TERMINAL_PROMPT=0".into()];
-        if let Some(key) = &spec.ssh_key {
-            use std::os::unix::fs::PermissionsExt;
-            let keys = home.join(".config/maurice/keys");
-            tokio::fs::create_dir_all(&keys)
-                .await
-                .map_err(|e| AgentError::Host(e.to_string()))?;
-            let key_path = keys.join(&spec.checkout);
-            tokio::fs::write(&key_path, key)
-                .await
-                .map_err(|e| AgentError::Host(e.to_string()))?;
-            tokio::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
-                .await
-                .map_err(|e| AgentError::Host(e.to_string()))?;
-            chown_recursive(&home.join(".config/maurice"), user.uid, gid).await?;
-            git_env.push(format!(
-                "GIT_SSH_COMMAND=ssh -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new",
-                key_path.display()
-            ));
-        }
-
-        let dir_s = dir.to_string_lossy().into_owned();
-        // Fresh shallow clone every time: builds come from the ref, not from leftovers.
-        self.run_as_user_env(user, &[], &["rm", "-rf", &dir_s], b"")
-            .await?;
-        let env_refs: Vec<&str> = git_env.iter().map(String::as_str).collect();
-        self.run_as_user_env(
-            user,
-            &env_refs,
-            &[
-                "git",
-                "clone",
-                "--quiet",
-                "--depth",
-                "1",
-                "--branch",
-                &spec.git_ref,
-                "--",
-                &spec.repo,
-                &dir_s,
-            ],
-            b"",
-        )
-        .await?;
-        let sha = self
-            .run_as_user_env(user, &[], &["git", "-C", &dir_s, "rev-parse", "HEAD"], b"")
-            .await?
-            .trim()
-            .to_string();
-        let short = sha.get(..12).unwrap_or(&sha).to_string();
-        let image_ref = format!("{}:{short}", spec.image);
-        let dockerfile = dir.join(&spec.dockerfile).to_string_lossy().into_owned();
-        let context = dir.join(&spec.context).to_string_lossy().into_owned();
-        tracing::info!(user = %user.name, %image_ref, "building image");
         let mut build_args: Vec<String> = Vec::new();
         for (k, v) in &spec.args {
             let ok = !k.is_empty()
@@ -771,17 +806,32 @@ impl Agent for HostAgent {
             }
             build_args.push(format!("{k}={v}"));
         }
+        let (mirror, home) = self.mirror(user, &spec.repo).await?;
+        let _lock = self.lock_mirror(user, &spec.repo.mirror).await;
+        // The plan fetched the mirror and pinned the commit; fetch again only if the
+        // mirror is gone or lacks it (removed by hand, or the commit is not on a branch).
+        if mirror.resolve(&spec.commit).await.is_err() {
+            mirror.fetch(&spec.repo.url).await?;
+            mirror.resolve(&spec.commit).await?;
+        }
+        let dir = home.join(BUILDS_DIR).join(&spec.checkout);
+        // The tree of exactly that commit; nothing from an earlier build survives.
+        mirror.export(&spec.commit, &dir.to_string_lossy()).await?;
+        let dockerfile = dir.join(&spec.dockerfile).to_string_lossy().into_owned();
+        let context = dir.join(&spec.context).to_string_lossy().into_owned();
+        tracing::info!(user = %user.name, image_ref = %spec.image_ref, commit = %spec.commit, force = spec.force, "building image");
         // Docker format: OCI image configs have no health check, so buildah drops a
         // Dockerfile HEALTHCHECK when writing OCI. A unit's `HealthCmd=` still wins.
-        let mut cmd: Vec<&str> = vec![
-            "podman",
-            "build",
-            "--format",
-            "docker",
-            "--pull=newer",
-            "-t",
-            &image_ref,
-        ];
+        let mut cmd: Vec<&str> = vec!["podman", "build", "--format", "docker"];
+        if spec.force {
+            cmd.extend_from_slice(&["--no-cache", "--pull=always"]);
+        } else {
+            cmd.push("--pull=newer");
+        }
+        cmd.extend_from_slice(&["-t", &spec.image_ref]);
+        if let Some(t) = &spec.target {
+            cmd.extend_from_slice(&["--target", t]);
+        }
         for a in &build_args {
             cmd.push("--build-arg");
             cmd.push(a);
@@ -791,10 +841,84 @@ impl Agent for HostAgent {
         let lines: Vec<&str> = out.lines().collect();
         let log_tail = lines[lines.len().saturating_sub(20)..].join("\n");
         Ok(BuildResult {
-            git_sha: sha,
-            image_ref,
+            git_sha: spec.commit.clone(),
+            image_ref: spec.image_ref.clone(),
             log_tail,
         })
+    }
+
+    async fn git_fetch(&self, user: &UserRef, repo: &GitRepo) -> Result<()> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        let _lock = self.lock_mirror(user, &repo.mirror).await;
+        mirror.fetch(&repo.url).await
+    }
+
+    async fn git_resolve(&self, user: &UserRef, repo: &GitRepo, rev: &str) -> Result<String> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        // A commit no branch reaches is fetched by id.
+        let _lock = self.lock_mirror(user, &repo.mirror).await;
+        mirror.resolve(rev).await
+    }
+
+    async fn git_ls_tree(
+        &self,
+        user: &UserRef,
+        repo: &GitRepo,
+        sha: &str,
+    ) -> Result<Vec<TreeEntry>> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        mirror.ls_tree(sha).await
+    }
+
+    async fn git_diff_names(
+        &self,
+        user: &UserRef,
+        repo: &GitRepo,
+        from: &str,
+        to: &str,
+        pathspecs: &[String],
+    ) -> Result<Vec<String>> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        mirror.diff_names(from, to, pathspecs).await
+    }
+
+    async fn git_last_commit(
+        &self,
+        user: &UserRef,
+        repo: &GitRepo,
+        sha: &str,
+        pathspecs: &[String],
+    ) -> Result<Option<String>> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        mirror.last_commit(sha, pathspecs).await
+    }
+
+    async fn git_show(
+        &self,
+        user: &UserRef,
+        repo: &GitRepo,
+        sha: &str,
+        path: &str,
+    ) -> Result<Vec<u8>> {
+        let (mirror, _) = self.mirror(user, repo).await?;
+        // May fetch the blob.
+        let _lock = self.lock_mirror(user, &repo.mirror).await;
+        mirror.show(sha, path).await
+    }
+
+    async fn image_exists(&self, user: &UserRef, image_ref: &str) -> Result<bool> {
+        crate::validate_image_ref(image_ref)?;
+        let out = self
+            .run_as_user_output(user, &[], &["podman", "image", "exists", image_ref], b"")
+            .await?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(AgentError::Host(format!(
+                "podman image exists {image_ref}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
     }
 
     async fn container_stats(
@@ -1098,6 +1222,20 @@ fn cap(mut v: Vec<u8>) -> (Vec<u8>, bool) {
     let over = v.len() > EXEC_OUTPUT_LIMIT;
     v.truncate(EXEC_OUTPUT_LIMIT);
     (v, over)
+}
+
+/// Create directories under a home (as root) owned by the user, without walking
+/// what is inside them: a mirror can hold many thousands of objects.
+async fn ensure_user_dirs(home: &Path, uid: u32, gid: u32, rels: &[&str]) -> Result<()> {
+    for rel in rels {
+        let p = home.join(rel);
+        tokio::fs::create_dir_all(&p)
+            .await
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+        std::os::unix::fs::chown(&p, Some(uid), Some(gid))
+            .map_err(|e| AgentError::Host(e.to_string()))?;
+    }
+    Ok(())
 }
 
 async fn chown_recursive(root: &Path, uid: u32, gid: u32) -> Result<()> {

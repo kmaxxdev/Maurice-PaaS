@@ -66,6 +66,11 @@ message PlannedChange {
     KIND_BUILD_IMAGE = 11;
     // An existing service changes project.
     KIND_MOVE_SERVICE = 12;
+    // A built service's inputs are the same as in its latest deployment: no build.
+    KIND_UNCHANGED = 13;
+    // An image for the service's inputs already exists (another environment, a revert):
+    // it is used instead of building.
+    KIND_REUSE_IMAGE = 14;
   }
   Kind kind = 1;
   // Human-readable target, e.g. "ws-shop/web.container".
