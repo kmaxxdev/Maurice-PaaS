@@ -2503,7 +2503,7 @@ async fn execute(
             events.push(event(
                 idx,
                 STARTED,
-                format!("starting {unit} (waits for healthy)"),
+                format!("starting {unit} ({})", settle.waits_for()),
             ));
             // Judge the deployment by the state systemd settles in, not by the start job
             // alone: a unit that was failed or auto-restarting can fail its job and come
@@ -2542,10 +2542,10 @@ async fn execute(
             }
             anyhow::ensure!(
                 ok,
-                "{unit} is {} ({}) after waiting {}s{}",
+                "{unit} is {} ({}): {}{}",
                 after.active_state,
                 after.sub_state,
-                settle.timeout.as_secs(),
+                outcome.reason.as_deref().unwrap_or("not healthy"),
                 outcome
                     .job_error
                     .as_deref()

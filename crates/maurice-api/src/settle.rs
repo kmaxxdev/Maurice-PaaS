@@ -18,22 +18,57 @@ pub struct SettleConfig {
     pub poll: Duration,
     /// Consecutive `active` readings that count as up.
     pub stable_polls: u32,
+    /// How long the unit must stay `active` without an automatic restart before it
+    /// counts as up. With `Notify=healthy` systemd reports `active` only after a
+    /// passing health check, so zero is enough; without a health check `active` only
+    /// means the process started, and a container that crashes a few seconds later
+    /// would otherwise be recorded healthy.
+    pub min_uptime: Duration,
     /// Consecutive `failed`/`inactive` readings that count as down for good; longer
     /// than systemd's restart delay so a unit between two attempts is not judged.
     pub dead_polls: u32,
+    /// Automatic restarts (systemd `NRestarts`) during the wait that mean a crash loop.
+    pub max_restarts: u32,
 }
 
 impl SettleConfig {
+    /// Stability window for a unit without a health check.
+    pub const UPTIME_WITHOUT_HEALTH: Duration = Duration::from_secs(10);
+
     /// For a unit whose health check becomes healthy or unhealthy within
     /// `health_secs` (see `HealthTiming::worst_case_secs`); one more start cycle plus
-    /// slack, at least a minute, at most ten.
+    /// slack, at least a minute, at most ten. `None`: the unit has no health check and
+    /// must stay up for [`Self::UPTIME_WITHOUT_HEALTH`].
     pub fn for_health(health_secs: Option<u64>) -> Self {
         let secs = health_secs.map_or(60, |s| s + 30).clamp(60, 600);
         SettleConfig {
             timeout: Duration::from_secs(secs),
             poll: Duration::from_secs(1),
             stable_polls: 2,
+            min_uptime: if health_secs.is_some() {
+                Duration::ZERO
+            } else {
+                Self::UPTIME_WITHOUT_HEALTH
+            },
             dead_polls: 5,
+            max_restarts: 3,
+        }
+    }
+
+    /// Whether `active` already means healthy (`Notify=healthy`).
+    pub fn health_checked(&self) -> bool {
+        self.min_uptime.is_zero()
+    }
+
+    /// What the deploy log says the start waits for.
+    pub fn waits_for(&self) -> String {
+        if self.health_checked() {
+            "waits for healthy".into()
+        } else {
+            format!(
+                "no health check; waits until it stays up for {}s",
+                self.min_uptime.as_secs()
+            )
         }
     }
 }
@@ -48,6 +83,10 @@ pub struct Outcome {
     pub job_error: Option<String>,
     /// Whether the job was a restart.
     pub restarted: bool,
+    /// Time from the end of the start job to the verdict.
+    pub waited: Duration,
+    /// Why the unit was judged failed (`None` when healthy).
+    pub reason: Option<String>,
 }
 
 /// States from which `restart` is the right job: running, starting, or waiting in
@@ -84,37 +123,79 @@ pub async fn start_and_settle(
         Err(e) => Some(e.to_string()),
     };
 
-    let deadline = tokio::time::Instant::now() + cfg.timeout;
+    let t0 = tokio::time::Instant::now();
+    let deadline = t0 + cfg.timeout;
     let (mut up, mut down) = (0u32, 0u32);
+    // When the current `active` stretch began; a restart in between starts it anew.
+    let mut up_since: Option<tokio::time::Instant> = None;
+    let mut last_restarts: Option<u32> = None;
+    let mut restarts = 0u32;
     loop {
         let st = agent.unit_status(user, unit).await?;
+        let now = tokio::time::Instant::now();
+        // Count increases only: a manual restart resets the counter.
+        let mut restarted_now = false;
+        if let (Some(prev), Some(n)) = (last_restarts, st.n_restarts)
+            && n > prev
+        {
+            restarts += n - prev;
+            restarted_now = true;
+        }
+        if st.n_restarts.is_some() {
+            last_restarts = st.n_restarts;
+        }
         match st.active_state.as_str() {
-            "active" => {
+            "active" if !restarted_now => {
                 up += 1;
                 down = 0;
+                up_since.get_or_insert(now);
+            }
+            "active" => {
+                up = 1;
+                down = 0;
+                up_since = Some(now);
             }
             "failed" | "inactive" => {
                 down += 1;
                 up = 0;
+                up_since = None;
             }
             _ => {
                 up = 0;
                 down = 0;
+                up_since = None;
             }
         }
-        let done = if up >= cfg.stable_polls {
-            Some(true)
-        } else if down >= cfg.dead_polls || tokio::time::Instant::now() >= deadline {
-            Some(false)
+        let steady = up >= cfg.stable_polls && up_since.is_some_and(|t| now - t >= cfg.min_uptime);
+        let waited_secs = (now - t0).as_secs();
+        let verdict = if steady {
+            Some(None)
+        } else if down >= cfg.dead_polls {
+            Some(Some(format!("stayed down after {waited_secs}s")))
+        } else if restarts >= cfg.max_restarts {
+            Some(Some(format!(
+                "restarted {restarts} times in {waited_secs}s (crash loop)"
+            )))
+        } else if now >= deadline {
+            Some(Some(if cfg.health_checked() {
+                format!("not healthy after waiting {waited_secs}s")
+            } else {
+                format!(
+                    "did not stay up for {}s within {waited_secs}s",
+                    cfg.min_uptime.as_secs()
+                )
+            }))
         } else {
             None
         };
-        if let Some(healthy) = done {
+        if let Some(reason) = verdict {
             return Ok(Outcome {
-                healthy,
+                healthy: reason.is_none(),
                 status: st,
                 job_error,
                 restarted,
+                waited: now - t0,
+                reason,
             });
         }
         tokio::time::sleep(cfg.poll).await;
@@ -131,17 +212,21 @@ mod tests {
 
     /// Plays back unit states and records the jobs it was asked for.
     struct Scripted {
-        states: Mutex<VecDeque<(&'static str, &'static str)>>,
-        last: Mutex<(&'static str, &'static str)>,
+        states: Mutex<VecDeque<(&'static str, &'static str, u32)>>,
+        last: Mutex<(&'static str, &'static str, u32)>,
         job_fails: bool,
         calls: Mutex<Vec<String>>,
     }
 
     impl Scripted {
         fn new(job_fails: bool, states: &[(&'static str, &'static str)]) -> Self {
+            let states: Vec<_> = states.iter().map(|&(a, s)| (a, s, 0)).collect();
+            Self::with_restarts(job_fails, &states)
+        }
+        fn with_restarts(job_fails: bool, states: &[(&'static str, &'static str, u32)]) -> Self {
             Scripted {
                 states: Mutex::new(states.iter().copied().collect()),
-                last: Mutex::new(("inactive", "dead")),
+                last: Mutex::new(("inactive", "dead", 0)),
                 job_fails,
                 calls: Mutex::new(vec![]),
             }
@@ -174,6 +259,7 @@ mod tests {
                 active_state: last.0.into(),
                 sub_state: last.1.into(),
                 since_unix: None,
+                n_restarts: Some(last.2),
             })
         }
         async fn reset_failed(&self, _: &UserRef, _: &str) -> maurice_agent::Result<()> {
@@ -297,8 +383,74 @@ mod tests {
             timeout: Duration::from_millis(200),
             poll: Duration::from_millis(1),
             stable_polls: 2,
+            min_uptime: Duration::ZERO,
             dead_polls: 5,
+            max_restarts: 3,
         }
+    }
+
+    /// Without a health check: the unit must stay up for `min_uptime`.
+    fn no_health() -> SettleConfig {
+        SettleConfig {
+            timeout: Duration::from_secs(5),
+            min_uptime: Duration::from_millis(30),
+            ..fast()
+        }
+    }
+
+    /// The VM finding: a container without a health check that crashes a few seconds
+    /// after starting was recorded healthy after two `active` readings.
+    #[tokio::test]
+    async fn unit_without_health_check_that_crashes_soon_is_failed() {
+        let a = Scripted::with_restarts(
+            false,
+            &[
+                ("inactive", "dead", 0),
+                ("active", "running", 0),
+                ("active", "running", 0),
+                ("active", "running", 0),
+                ("activating", "auto-restart", 1),
+                ("active", "running", 1),
+                ("active", "running", 1),
+                ("activating", "auto-restart", 2),
+                ("active", "running", 2),
+                ("active", "running", 3),
+                ("active", "running", 3),
+            ],
+        );
+        let out = start_and_settle(&a, &user(), "dev-api.service", no_health())
+            .await
+            .unwrap();
+        assert!(!out.healthy, "{out:?}");
+        assert!(
+            out.reason.as_deref().unwrap().contains("crash loop"),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unit_without_health_check_that_stays_up_is_healthy() {
+        let a = Scripted::new(false, &[("inactive", "dead"), ("active", "running")]);
+        let cfg = no_health();
+        let out = start_and_settle(&a, &user(), "dev-api.service", cfg)
+            .await
+            .unwrap();
+        assert!(out.healthy, "{out:?}");
+        assert!(out.waited >= cfg.min_uptime);
+    }
+
+    #[tokio::test]
+    async fn restart_between_two_readings_restarts_the_window() {
+        // Always `active` when polled, but the restart counter moves: not stable.
+        let mut states = vec![("inactive", "dead", 0)];
+        for n in 0..4 {
+            states.push(("active", "running", n));
+        }
+        let a = Scripted::with_restarts(false, &states);
+        let out = start_and_settle(&a, &user(), "dev-api.service", no_health())
+            .await
+            .unwrap();
+        assert!(!out.healthy, "{out:?}");
     }
 
     /// The reported race: the unit sits in auto-restart before the deploy, the start
@@ -389,6 +541,12 @@ mod tests {
 
     #[test]
     fn timeout_follows_the_health_check() {
+        assert!(SettleConfig::for_health(Some(30)).health_checked());
+        assert!(!SettleConfig::for_health(None).health_checked());
+        assert_eq!(
+            SettleConfig::for_health(None).min_uptime,
+            SettleConfig::UPTIME_WITHOUT_HEALTH
+        );
         assert_eq!(
             SettleConfig::for_health(None).timeout,
             Duration::from_secs(60)

@@ -908,7 +908,7 @@ impl Agent for HostAgent {
                 &[
                     "show",
                     "-p",
-                    "ActiveState,SubState,ActiveEnterTimestamp",
+                    "ActiveState,SubState,ActiveEnterTimestamp,NRestarts",
                     unit,
                 ],
             )
@@ -918,6 +918,7 @@ impl Agent for HostAgent {
             active_state: String::new(),
             sub_state: String::new(),
             since_unix: None,
+            n_restarts: None,
         };
         for line in out.lines() {
             if let Some((k, v)) = line.split_once('=') {
@@ -925,6 +926,7 @@ impl Agent for HostAgent {
                     "ActiveState" => status.active_state = v.into(),
                     "SubState" => status.sub_state = v.into(),
                     "ActiveEnterTimestamp" => status.since_unix = parse_systemd_timestamp(v),
+                    "NRestarts" => status.n_restarts = v.parse().ok(),
                     _ => {}
                 }
             }
