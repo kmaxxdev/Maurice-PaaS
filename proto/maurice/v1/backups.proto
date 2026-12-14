@@ -31,6 +31,9 @@ message SetBackupTargetRequest {
   string region = 6;
   string access_key_id = 7;
   string secret_access_key = 8;
+  // Save without first listing the bucket (prefix) with these credentials. The check
+  // never creates a bucket.
+  bool skip_check = 9;
 }
 message DeleteBackupTargetRequest {
   string workspace_id = 1;

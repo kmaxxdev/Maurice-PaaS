@@ -94,6 +94,8 @@ pub enum ServiceCommand {
     },
     /// Plan starting (or restarting) a service from its units. A built service builds
     /// only when its inputs changed and reuses an existing image for the same inputs.
+    /// A service that already runs, healthy, with the same image and unit is left
+    /// alone ("up to date, nothing to do"); `service restart` restarts it anyway.
     Deploy {
         id: String,
         /// Branch, tag or commit to build (pinned to a commit in the plan); default: the
@@ -108,6 +110,8 @@ pub enum ServiceCommand {
     /// Plan deleting a service. Destructive.
     Delete {
         id: String,
+        /// Also remove the service's .volume units (the data stays on disk). A scratch
+        /// copy restored from a backup always loses its volumes and their data.
         #[arg(long)]
         purge_volumes: bool,
     },
@@ -307,6 +311,15 @@ pub enum SecretCommand {
         workspace: String,
         name: String,
         /// Scope the secret to one environment; without it the secret is shared by the workspace.
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Delete a secret: every version and its podman secret. Refused while a service,
+    /// a deploy key or an installed unit uses it. Needs the maurice tier.
+    Delete {
+        workspace: String,
+        name: String,
+        /// The environment's secret; without it the shared one.
         #[arg(long)]
         env: Option<String>,
     },
@@ -1238,6 +1251,31 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 .await?
                 .into_owned();
             println!("secret {name} stored as version {}", info.version);
+        }
+        SecretCommand::Delete {
+            workspace,
+            name,
+            env,
+        } => {
+            // The value is gone for good: not something the everyday tier does.
+            tier.require_at_least(Tier::Maurice)?;
+            let environment = match env {
+                Some(e) => parse_env(&e)?.into(),
+                None => Env::ENV_UNSPECIFIED.into(),
+            };
+            let r = client
+                .delete(DeleteSecretRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    name: name.clone(),
+                    environment,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            println!(
+                "secret {name} deleted ({} versions); podman secret {} removed",
+                r.versions_deleted, r.podman_secret
+            );
         }
     }
     Ok(())

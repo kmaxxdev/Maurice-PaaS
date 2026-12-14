@@ -84,6 +84,21 @@ pub trait Agent: Send + Sync {
 
     // --- podman secrets of that user; the value is passed on stdin, never on argv ---
     async fn set_secret(&self, user: &UserRef, name: &str, value: &[u8]) -> Result<()>;
+    /// Remove a podman secret; a secret that does not exist is not an error.
+    async fn remove_secret(&self, _user: &UserRef, _name: &str) -> Result<()> {
+        Ok(())
+    }
+    /// Names of the user's podman secrets.
+    async fn list_secrets(&self, _user: &UserRef) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+
+    // --- podman volumes of that user ---
+    /// Remove a named volume and its data; a volume that does not exist is not an
+    /// error, one that a container still uses is.
+    async fn remove_volume(&self, _user: &UserRef, _name: &str) -> Result<()> {
+        Ok(())
+    }
 
     // --- journal of one unit of that user, newest last ---
     /// `since_unix` drops lines older than that moment; system uids get reused, so a new
@@ -164,6 +179,20 @@ pub trait Agent: Send + Sync {
     /// Whether the user's image store has this reference (`podman image exists`).
     async fn image_exists(&self, _user: &UserRef, _image_ref: &str) -> Result<bool> {
         Err(unsupported("image_exists"))
+    }
+    /// Tagged references of a `localhost/…` repository in the user's image store.
+    async fn list_images(&self, _user: &UserRef, _repository: &str) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
+    /// Untag a `localhost/…` image, removing it when no other tag holds it. An image a
+    /// container uses is refused by podman and stays.
+    async fn remove_image(&self, _user: &UserRef, _image_ref: &str) -> Result<()> {
+        Ok(())
+    }
+    /// `podman image prune`: dangling images only. Build cache layers that a kept
+    /// image still needs are not pruned. Returns how many images went.
+    async fn prune_images(&self, _user: &UserRef) -> Result<usize> {
+        Ok(0)
     }
 
     // --- files in the workspace home outside the quadlet dir (edge config), relative paths ---
@@ -312,6 +341,21 @@ pub fn validate_host_path(path: &str) -> Result<()> {
 }
 
 /// Container names the panel execs into: DNS-label-like.
+/// A podman volume name as Maurice renders them (`<env>-<service>-<source>`).
+pub fn validate_volume_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with(['-', '.'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!("invalid volume name '{name}'")))
+    }
+}
+
 pub fn validate_container_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 63
@@ -644,6 +688,21 @@ pub enum Op {
         user: String,
         name: String,
     },
+    RemoveSecret {
+        user: String,
+        name: String,
+    },
+    RemoveVolume {
+        user: String,
+        name: String,
+    },
+    RemoveImage {
+        user: String,
+        image: String,
+    },
+    PruneImages {
+        user: String,
+    },
     BuildImage {
         user: String,
         repo: String,
@@ -866,6 +925,55 @@ impl Agent for DryRunAgent {
             name: name.into(),
         });
         Ok(())
+    }
+    async fn remove_secret(&self, user: &UserRef, name: &str) -> Result<()> {
+        self.record(Op::RemoveSecret {
+            user: user.name.clone(),
+            name: name.into(),
+        });
+        Ok(())
+    }
+    async fn remove_volume(&self, user: &UserRef, name: &str) -> Result<()> {
+        self.record(Op::RemoveVolume {
+            user: user.name.clone(),
+            name: name.into(),
+        });
+        Ok(())
+    }
+    async fn list_images(&self, user: &UserRef, repository: &str) -> Result<Vec<String>> {
+        // What this process "built" and did not remove since.
+        let ops = self.ops.lock().expect("dry-run log");
+        let mut images: Vec<String> = Vec::new();
+        for op in ops.iter() {
+            match op {
+                Op::BuildImage { user: u, image, .. }
+                    if *u == user.name
+                        && image.rsplit_once(':').is_some_and(|(r, _)| r == repository)
+                        && !images.contains(image) =>
+                {
+                    images.push(image.clone())
+                }
+                Op::RemoveImage { user: u, image } if *u == user.name => {
+                    images.retain(|i| i != image)
+                }
+                _ => {}
+            }
+        }
+        Ok(images)
+    }
+    async fn remove_image(&self, user: &UserRef, image_ref: &str) -> Result<()> {
+        validate_image_ref(image_ref)?;
+        self.record(Op::RemoveImage {
+            user: user.name.clone(),
+            image: image_ref.into(),
+        });
+        Ok(())
+    }
+    async fn prune_images(&self, user: &UserRef) -> Result<usize> {
+        self.record(Op::PruneImages {
+            user: user.name.clone(),
+        });
+        Ok(0)
     }
     async fn read_journal(
         &self,

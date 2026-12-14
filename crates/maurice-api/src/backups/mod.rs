@@ -341,6 +341,56 @@ async fn s3_for(
     })
 }
 
+/// List the target's bucket (prefix) with its credentials before it is saved, from
+/// each environment network of the workspace until one reaches the endpoint (an
+/// endpoint may be a service name that resolves in one environment only). The
+/// credential secrets pushed for the check are removed again when it fails; every
+/// later use pushes them anew from the stored target.
+async fn check_target(
+    state: &State,
+    loaded: &Loaded,
+    target: &BackupTargetRow,
+) -> Result<(), String> {
+    let core = loaded.core();
+    let mut problem = None;
+    for env in &loaded.environments {
+        let Some(env) = CoreEnv::parse(&env.name) else {
+            continue;
+        };
+        let network = core.network_name(env);
+        let r = async {
+            let s3 = s3_for(state, &loaded.user, target, &network).await?;
+            s3.check(&*state.agent, &loaded.user, &target.prefix).await
+        }
+        .await;
+        match r {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(p @ engine::TargetProblem::Unreachable(_))) => problem = Some(p),
+            Ok(Err(p)) => {
+                problem = Some(p);
+                break;
+            }
+            Err(e) => {
+                problem = Some(engine::TargetProblem::Other(e.to_string()));
+                break;
+            }
+        }
+    }
+    let (id_name, secret_name) = engine::credential_secret_names(&target.name);
+    for name in [id_name, secret_name] {
+        if let Err(e) = state.agent.remove_secret(&loaded.user, &name).await {
+            tracing::warn!(error = %e, secret = name, "removing the credentials of a failed target check");
+        }
+    }
+    let Some(problem) = problem else {
+        return Err("the workspace has no environment to check the target from".into());
+    };
+    Err(format!(
+        "{}; nothing was saved (pass --no-check to save it anyway)",
+        problem.message(&target.endpoint, &target.bucket)
+    ))
+}
+
 async fn workspace_user(
     state: &State,
     workspace_id: Uuid,
@@ -1160,6 +1210,8 @@ async fn plan_scratch(
     service.id = new_id;
     service.name = name.clone();
     service.created_at = OffsetDateTime::now_utc();
+    // Marks the copy as disposable: deleting it removes its volumes too.
+    service.restored_from = Some(row.id);
     // Pin the image the source runs now (what the dump came from, usually).
     service.image_ref = Some(subj.image.clone());
     let ports: Vec<maurice_db::PortRow> = subj
@@ -1415,6 +1467,7 @@ pub(crate) async fn execute_op(
                     unit,
                     image,
                     build: None,
+                    noop: false,
                 },
                 events,
             ))
@@ -1912,6 +1965,11 @@ impl Backups for BackupsSvc {
             created_at: OffsetDateTime::now_utc(),
             updated_at: OffsetDateTime::now_utc(),
         };
+        if !req.skip_check {
+            check_target(&self.state, &loaded, &row)
+                .await
+                .map_err(precondition)?;
+        }
         let row = self
             .state
             .store
@@ -1973,6 +2031,14 @@ impl Backups for BackupsSvc {
                 )))
             }
             maurice_db::TargetDeletion::Deleted { detached } => {
+                // Its credentials were pushed as podman secrets on every use; no unit
+                // names them (only helper runs do).
+                let (id_name, secret_name) = engine::credential_secret_names(&target.name);
+                for name in [id_name, secret_name] {
+                    if let Err(e) = self.state.agent.remove_secret(&loaded.user, &name).await {
+                        tracing::warn!(error = %e, secret = name, "credentials of a deleted target left behind");
+                    }
+                }
                 auth::audit(
                     &self.state,
                     Some(&p),

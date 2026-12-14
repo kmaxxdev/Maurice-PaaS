@@ -295,6 +295,9 @@ pub struct ServiceRow {
     #[serde(default)]
     pub build_target: Option<String>,
     pub created_at: OffsetDateTime,
+    /// Backup a scratch copy was restored from (0007); such a service is disposable.
+    #[serde(default)]
+    pub restored_from: Option<Uuid>,
 }
 
 fn empty_array() -> serde_json::Value {
@@ -550,14 +553,16 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
-               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target, restored_from)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
              on conflict (id) do update set project_id = excluded.project_id, kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
                isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
                health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,
                health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits,
                build_inputs = excluded.build_inputs, build_target = excluded.build_target",
+            // `restored_from` is set once, when the scratch copy is created; an upsert
+            // of the copy later keeps it.
         )
         .bind(s.id)
         .bind(s.environment_id)
@@ -582,6 +587,7 @@ impl Store {
         .bind(s.created_at)
         .bind(&s.build_inputs)
         .bind(&s.build_target)
+        .bind(s.restored_from)
         .execute(&mut *tx)
         .await?;
         sqlx::query("delete from ports where service_id = $1")
@@ -677,6 +683,41 @@ impl Store {
         .await?)
     }
 
+    /// Ids of every version of a secret in one scope.
+    pub async fn secret_version_ids(
+        &self,
+        workspace_id: Uuid,
+        environment_id: Option<Uuid>,
+        name: &str,
+    ) -> anyhow::Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select id from secrets where workspace_id = $1 and environment_id is not distinct from $2 and name = $3",
+        )
+        .bind(workspace_id)
+        .bind(environment_id)
+        .bind(name)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Delete every version of a secret in one scope; returns how many there were.
+    pub async fn delete_secret(
+        &self,
+        workspace_id: Uuid,
+        environment_id: Option<Uuid>,
+        name: &str,
+    ) -> anyhow::Result<u64> {
+        let r = sqlx::query(
+            "delete from secrets where workspace_id = $1 and environment_id is not distinct from $2 and name = $3",
+        )
+        .bind(workspace_id)
+        .bind(environment_id)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected())
+    }
+
     /// Store a new version of a secret; returns the row.
     pub async fn insert_secret_version(
         &self,
@@ -751,6 +792,22 @@ impl Store {
         )
         .bind(service_id)
         .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Images of a service's healthy deployments, newest first, each once.
+    pub async fn recent_deployment_images(
+        &self,
+        service_id: Uuid,
+        limit: i64,
+    ) -> anyhow::Result<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "select image_digest from deployments where service_id = $1 and status = 'healthy'
+             group by image_digest order by max(started_at) desc limit $2",
+        )
+        .bind(service_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
         .await?)
     }
 

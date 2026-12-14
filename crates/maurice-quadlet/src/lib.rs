@@ -35,7 +35,7 @@ pub struct RenderInput<'a> {
     pub service: &'a Service,
     /// Fully resolved image, preferably by digest: `registry/web@sha256:…`.
     pub image: &'a str,
-    /// Short version tag that makes the container name unique: git sha or digest prefix.
+    /// Short version tag that makes the container name unique; see [`image_version`].
     pub version: &'a str,
     /// Resolver for `{{service.field}}` references. Returns `None` when unknown;
     /// credential-bearing values come back as the name of the Podman secret carrying them.
@@ -381,8 +381,22 @@ pub fn needs_build(service: &Service) -> bool {
     matches!(service.source, Source::Build { .. })
 }
 
+/// The `ContainerName=` of a rendered container unit.
+pub fn container_name_of(unit: &str) -> Option<&str> {
+    unit.lines()
+        .find_map(|l| l.strip_prefix("ContainerName="))
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+}
+
 /// Short version label for a container name, derived from an image reference:
 /// the tag (`postgres:16` → `16`), the start of a digest, or `latest`.
+///
+/// This is the only source of the version that names a container: it changes when
+/// the image changes and for nothing else. Built images are tagged by their input
+/// hash (`…:in-5be0c4d1e8a27f93` → `in-5be0c4d1e8a27f93`), so a commit that leaves a
+/// service's inputs alone keeps its container name; images tagged by commit before
+/// change detection (`…:a732268fc93d`) yield the same label the commit did.
 pub fn image_version(image: &str) -> String {
     let last = image.rsplit('/').next().unwrap_or(image);
     let raw = match last.split_once('@') {
@@ -848,6 +862,40 @@ mod tests {
             image_version("registry/web@sha256:abcdef0123456789aa"),
             "abcdef012345"
         );
+    }
+
+    #[test]
+    fn container_version_follows_the_image_only() {
+        // Content-addressed builds: the same inputs at another commit, same name.
+        assert_eq!(
+            image_version("localhost/acme/shop/api:in-5be0c4d1e8a27f93"),
+            "in-5be0c4d1e8a27f93"
+        );
+        // Images tagged by commit before change detection keep the name they had.
+        assert_eq!(
+            image_version("localhost/acme/dev/api:a732268fc93d"),
+            "a732268fc93d"
+        );
+        let ws = fixture();
+        let unit = |image: &str| {
+            render_container(&RenderInput {
+                workspace: &ws,
+                env: Env::Prod,
+                service: web(&ws),
+                image,
+                version: &image_version(image),
+                resolve_ref: &resolver,
+                enabled: true,
+            })
+            .unwrap()
+            .content
+        };
+        let a = unit("localhost/acme/shop/web:in-5be0c4d1e8a27f93");
+        assert_eq!(a, unit("localhost/acme/shop/web:in-5be0c4d1e8a27f93"));
+        assert_eq!(container_name_of(&a), Some("prod-web-in-5be0c4d1e8a27f93"));
+        let b = unit("localhost/acme/shop/web:in-0000000000000001");
+        assert_eq!(container_name_of(&b), Some("prod-web-in-0000000000000001"));
+        assert_eq!(container_name_of("[Container]\nImage=x\n"), None);
     }
 
     #[test]

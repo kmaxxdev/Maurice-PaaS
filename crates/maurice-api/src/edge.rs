@@ -99,9 +99,13 @@ fn domain_to_proto(d: &DomainRow) -> Domain {
     }
 }
 
-/// The container name a service runs under right now, from its latest deployment.
+/// The container name a service runs under right now: the `ContainerName=` of its
+/// installed unit, or, without one, the name its latest deployment implies. The unit
+/// comes first so the edge follows what actually runs, also while a service still
+/// carries a name from an older naming rule until its next deploy.
 async fn upstream_container(
     state: &State,
+    user: &maurice_agent::UserRef,
     service_id: Uuid,
     stem: &str,
 ) -> Result<Option<String>, ConnectError> {
@@ -116,11 +120,15 @@ async fn upstream_container(
     if dep.status != "healthy" {
         return Ok(None);
     }
-    let version = dep
-        .git_sha
-        .as_deref()
-        .map(|s| s.get(..12).unwrap_or(s).to_string())
-        .unwrap_or_else(|| maurice_quadlet::image_version(&dep.image_digest));
+    if let Ok(Some(unit)) = state
+        .agent
+        .read_unit(user, &format!("{stem}.container"))
+        .await
+        && let Some(name) = maurice_quadlet::container_name_of(&unit)
+    {
+        return Ok(Some(name.to_string()));
+    }
+    let version = maurice_quadlet::image_version(&dep.image_digest);
     Ok(Some(format!("{stem}-{version}")))
 }
 
@@ -170,12 +178,16 @@ pub async fn desired_workspace_edge(
     });
     let mut routes = Vec::new();
     let mut has_routes = false;
+    let user = maurice_agent::UserRef {
+        name: ws.unix_user.clone(),
+        uid: ws.uid as u32,
+    };
     for s in services {
         for (r, _) in &s.routes {
             has_routes = true;
             let env = core_env(&s.environment)?;
             let stem = maurice_quadlet::unit_stem(env, &s.service.name);
-            if let Some(container) = upstream_container(state, s.service.id, &stem).await? {
+            if let Some(container) = upstream_container(state, &user, s.service.id, &stem).await? {
                 routes.push(maurice_quadlet::EdgeRoute {
                     block_port: r.block_port as u16,
                     upstream: format!("{container}:{}", r.container_port),
@@ -389,7 +401,18 @@ impl EdgeSvc {
     async fn route_to_proto(&self, r: &maurice_db::RouteFull) -> Result<Route, ConnectError> {
         let env = core_env(&r.environment)?;
         let stem = maurice_quadlet::unit_stem(env, &r.service);
-        let upstream = upstream_container(&self.state, r.route.service_id, &stem)
+        let ws = self
+            .state
+            .store
+            .get_workspace(r.route.workspace_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| internal("workspace of a route vanished"))?;
+        let user = maurice_agent::UserRef {
+            name: ws.unix_user,
+            uid: ws.uid as u32,
+        };
+        let upstream = upstream_container(&self.state, &user, r.route.service_id, &stem)
             .await?
             .map(|c| format!("{c}:{}", r.route.container_port))
             .unwrap_or_default();

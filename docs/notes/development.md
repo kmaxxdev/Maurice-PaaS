@@ -74,10 +74,12 @@ Services and secrets:
 ```
 printf 's3cret' | marik secret set <ws> pg_admin --env dev   # encrypted in PostgreSQL, pushed to podman as dev-pg_admin
 printf 'key…'   | marik secret set <ws> deploy_key           # no --env: shared by the workspace (deploy keys)
+maurice secret delete <ws> pg_admin --env dev                # all versions and the podman secret; refused while in use
 marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan shows the unit diff
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads
 marik service deploy <svc-id>  &&  marik plan apply <plan-id>  # starts, waits for healthy
+marik service restart <svc-id>                           # restart now, no plan (e.g. after a secret change)
 marik service unit <svc-id>  /  marik service logs <svc-id> [--follow] [--raw]  /  marik service stats <svc-id>
 maurice service delete <svc-id>  &&  maurice plan apply <plan-id> --confirm
 marik service exec <svc> [--timeout 120] [--stdin] -- pnpm admin:create   # one-off command in the running container
@@ -105,7 +107,7 @@ Backups (ADR-013), stateful PostgreSQL services to any S3-compatible bucket. Cre
 `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` or two lines on stdin, never from flags:
 
 ```
-marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto]
+marik backup target set <ws> main --endpoint https://s3.eu-central-1.amazonaws.com --bucket my-backups --prefix maurice [--region auto] [--no-check]
 marik backup target list <ws>
 marik backup target delete <ws> main                   # admin; refused while a schedule uses it
 marik backup run <svc> [--target main] [--no-wait]     # pg_dump in a snapshot → panel (sha256) → rclone rcat; manifest next to it
@@ -113,11 +115,15 @@ marik backup list <svc> [--all]  /  marik backup get <backup-id>   # per-table r
 marik backup verify <backup-id>                        # restore into a scratch container, compare counts with the manifest
 marik backup delete <backup-id> [--forget]             # objects from the bucket, then the row; apply in its env (prod: admin)
 marik backup restore <backup-id> --into-scratch [--name x]     # plan: new service <svc>-r<id8> with the restored database
+maurice service delete <svc>-r<id8>                    # a restored copy is disposable: its volumes and their data go too
 marik backup restore <backup-id> --in-place [--skip-safety-backup]   # destructive plan: safety backup, side db, swap
 marik backup schedule <svc> --every daily@03:30 --keep 7 [--keep-daily 30] [--no-verify]  /  --off  /  (no flag: show)
 ```
 
-A schedule writes `~/.config/systemd/user/maurice-backup-<env>-<svc>.{timer,service}` for the workspace
+`target set` first lists the bucket (prefix) with the given credentials through the same rclone
+helper, from the workspace's environment networks, and saves nothing when the bucket does not
+exist, the credentials are refused or the endpoint is unreachable; it never creates a bucket.
+`--no-check` saves without the check. A schedule writes `~/.config/systemd/user/maurice-backup-<env>-<svc>.{timer,service}` for the workspace
 user; the service runs `maurice backup fire <service-id>`, which asks the panel over
 `/run/maurice/backup.sock` (the panel checks the caller's uid). Retention runs after a successful
 and, unless `--no-verify`, verified backup. Uploads go through the pinned `docker.io/rclone/rclone`
@@ -128,6 +134,12 @@ including users, tokens and environments. Apply in `prod` and `staging` needs an
 human token; tokens for bots are created with "human" off. Every state change writes an audit row
 (Settings page or `Auth.ListAudit`). The CLI sends its tier (`marik`, `maurice`, …) in the
 `Maurice-Tier` header so the audit log shows how a change was made.
+
+Old images of built services are collected after every successful deploy of one: the images of
+that service which no deployment keeps (per service of the workspace, the current image and the
+previous `MAURICE_IMAGE_KEEP`, default 2, plus anything an installed unit names) are untagged, then
+`podman image prune` removes dangling images. It runs without `--all` and `--build-cache`, so
+base images and the layer cache that kept images need stay.
 
 Short image names resolve to Docker Hub: `host prepare` writes
 `/etc/containers/registries.conf.d/50-maurice.conf` (`unqualified-search-registries = ["docker.io"]`,
@@ -153,7 +165,14 @@ entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them 
 the provider's `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB`, for Redis-compatible stores
 from `REDIS_PASSWORD`, `VALKEY_PASSWORD` or `DFLY_requirepass`. A value that carries a credential
 is composed at apply time and delivered as the podman secret `ref-<env>-<service>-<field>`; the
-unit, the plan and the database only ever see that name. A deploy clears a failed unit, then
+unit, the plan and the database only ever see that name. Such a secret is removed once no service
+has the reference any more and no installed unit names it; deleting a backup target removes its
+`mrk-backup-<target>-*` credential secrets. A deploy renders the units for the image it would run and compares them with the
+installed files: identical units of a running, healthy service mean "up to date, nothing to do"
+(no unit is written, nothing restarts, no deployment row is added); identical units of a stopped
+or unhealthy service are only started or restarted. The container name is
+`<env>-<service>-<image version>`, the version being the image tag (`in-<input hash>` for built
+images), so it changes with the image and not with every commit. A deploy clears a failed unit, then
 judges the outcome by the state systemd settles in, bounded by the health check timing: with a
 health check (`Notify=healthy`) two active readings are enough; without one the unit must stay
 active for 10 s with no automatic restart (`NRestarts`); down for 5 s or three automatic restarts

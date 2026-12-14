@@ -3,7 +3,11 @@
 //! `--filter=blob:none`. It holds every commit and tree but only the blobs a build
 //! needed, so resolving refs, listing trees and diffing names cost no file contents.
 //! A server without filter support makes git print a warning and clone everything,
-//! which is slower but otherwise the same.
+//! which is slower but otherwise the same. Git still records the clone as partial
+//! (`remote.origin.promisor`, `remote.origin.partialclonefilter` and a `.promisor`
+//! marker next to the pack), so every later fetch would ask for the filter again and
+//! warn, and `gc` would keep the cloned pack apart as a promisor pack. A clone that
+//! turned out complete is therefore turned into a plain mirror right after cloning.
 //!
 //! Every command is a fixed `git` invocation with validated arguments. How a command
 //! runs is up to the [`GitExec`]: the host agent runs it as the workspace user, tests
@@ -203,6 +207,7 @@ impl<'a> Mirror<'a> {
                     b"",
                 )
                 .await?;
+            self.drop_promisor_if_complete(&tmp).await?;
             self.exec.run("mv", &["-T", &tmp, &self.dir]).await?;
             return Ok(());
         }
@@ -217,6 +222,48 @@ impl<'a> Mirror<'a> {
             "+refs/tags/*:refs/tags/*",
         ])
         .await?;
+        Ok(())
+    }
+
+    /// After a `--filter=blob:none` clone into `dir`: when the server ignored the
+    /// filter, nothing is missing, and the partial-clone settings git wrote anyway are
+    /// removed. Only right after the clone is "nothing missing" proof of that; later a
+    /// real partial clone may hold every blob of what it exported so far.
+    async fn drop_promisor_if_complete(&self, dir: &str) -> Result<()> {
+        let missing = self
+            .exec
+            .git(
+                &self.env,
+                &[
+                    "-C",
+                    dir,
+                    "rev-list",
+                    "--objects",
+                    "--all",
+                    "--missing=print",
+                ],
+                b"",
+            )
+            .await?;
+        if missing.split(|&b| b == b'\n').any(|l| l.starts_with(b"?")) {
+            return Ok(());
+        }
+        for key in ["remote.origin.promisor", "remote.origin.partialclonefilter"] {
+            // Exit 5: the key is not set (older git writes only one of them).
+            let _ = self
+                .exec
+                .git(&self.env, &["-C", dir, "config", "--unset", key], b"")
+                .await;
+        }
+        let pack_dir = Path::new(dir).join("objects/pack");
+        if let Ok(entries) = std::fs::read_dir(&pack_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "promisor") {
+                    self.exec.run("rm", &["-f", &p.to_string_lossy()]).await?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -476,6 +523,28 @@ mod tests {
         (work, format!("file://{srv}"), one, two)
     }
 
+    /// `remote.origin.promisor`, `remote.origin.partialclonefilter` and the number of
+    /// `.promisor` pack markers of a mirror.
+    async fn promisor_settings(dir: &str) -> (Option<String>, Option<String>, usize) {
+        let get = |key: &'static str| async move {
+            LocalExec
+                .git(&[], &["-C", dir, "config", "--get", key], b"")
+                .await
+                .ok()
+                .map(text)
+        };
+        let markers = std::fs::read_dir(Path::new(dir).join("objects/pack"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "promisor"))
+            .count();
+        (
+            get("remote.origin.promisor").await,
+            get("remote.origin.partialclonefilter").await,
+            markers,
+        )
+    }
+
     async fn missing_blobs(dir: &str, sha: &str) -> usize {
         let out = LocalExec
             .git(
@@ -517,8 +586,12 @@ mod tests {
         assert!(m.resolve("--upload-pack=x").await.is_err());
         assert!(m.resolve("main..v2").await.is_err());
 
-        // A blob-less clone: the tree is there, the blobs are not.
+        // A blob-less clone: the tree is there, the blobs are not, and git knows
+        // where to fetch them from.
         assert_eq!(missing_blobs(m.dir(), &two).await, 4);
+        let (promisor, filter, _) = promisor_settings(m.dir()).await;
+        assert_eq!(promisor.as_deref(), Some("true"));
+        assert_eq!(filter.as_deref(), Some("blob:none"));
         let tree = m.ls_tree(&two).await.unwrap();
         let paths: Vec<&str> = tree.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(
@@ -610,6 +683,8 @@ mod tests {
             0,
             "everything was cloned"
         );
+        // Git marks even this clone as partial; a complete mirror must not say so.
+        assert_eq!(promisor_settings(m.dir()).await, (None, None, 0));
         let dest = s.path("builds/x");
         m.export(&one, &dest).await.unwrap();
         assert_eq!(

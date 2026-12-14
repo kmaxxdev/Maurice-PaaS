@@ -111,6 +111,9 @@ pub enum TargetCommand {
         /// Signing region (R2: auto); empty = us-east-1.
         #[arg(long, default_value = "")]
         region: String,
+        /// Save without listing the bucket first. The check never creates a bucket.
+        #[arg(long)]
+        no_check: bool,
     },
     /// List a workspace's targets (credentials are never shown).
     List { workspace: String },
@@ -291,6 +294,7 @@ pub async fn run(cmd: BackupCommand, server: &str, tier: Tier) -> anyhow::Result
                 bucket,
                 prefix,
                 region,
+                no_check,
             } => {
                 let workspace_id = names.workspace(&workspace).await?;
                 let (access_key_id, secret_access_key) = read_credentials()?;
@@ -304,6 +308,7 @@ pub async fn run(cmd: BackupCommand, server: &str, tier: Tier) -> anyhow::Result
                         region,
                         access_key_id,
                         secret_access_key,
+                        skip_check: no_check,
                         ..Default::default()
                     })
                     .await?
