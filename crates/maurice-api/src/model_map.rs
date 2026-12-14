@@ -1225,4 +1225,102 @@ mod tests {
         assert_eq!(b(maurice_core::Env::Dev).secrets["token"], "ws-token");
         assert_eq!(b(maurice_core::Env::Prod).secrets["token"], "prod-token");
     }
+
+    #[test]
+    fn template_and_variable_values_render_in_the_canonical_order() {
+        // An upsert carries env lines as written, the database returns them by its
+        // collation: both must render the same unit bytes, templates included, or a
+        // deploy right after an upsert would see a one-off reorder diff.
+        let row =
+            |key: &str, kind: &str, value: Option<&str>, secret: bool| maurice_db::EnvVarRow {
+                id: Uuid::nil(),
+                service_id: Uuid::nil(),
+                key: key.into(),
+                value_kind: kind.into(),
+                value: value.map(Into::into),
+                secret_id: secret.then(Uuid::nil),
+            };
+        let mut a = full(&Service {
+            name: "api".into(),
+            kind: ServiceKind::SERVICE_KIND_STATELESS.into(),
+            source: Some(oneof::service::Source::ImageRef("nginx".into())),
+            ..Default::default()
+        });
+        a.env = vec![
+            row("ZED", "literal", Some("z"), false),
+            row(
+                "DATABASE_URL",
+                "template",
+                Some("postgres://app:${pg_password}@db/app"),
+                false,
+            ),
+            row("API_URL", "template", Some("https://${API_HOST}/v1"), false),
+            row("TOKEN", "secret", None, true),
+            row("a_lower", "literal", Some("x"), false),
+            row("BASE", "literal", Some("b"), false),
+        ];
+        let mut b = a.clone();
+        b.env.reverse();
+        let names = |_| Some("dev-token".to_string());
+        let render = |f: &ServiceFull| {
+            let svc = service_to_core(f, &names);
+            let mut bindings = maurice_core::Bindings::default();
+            bindings
+                .variables
+                .insert("API_HOST".into(), "api.example.test".into());
+            bindings
+                .secrets
+                .insert("pg_password".into(), "dev-pg_password".into());
+            let ws = maurice_core::Workspace {
+                name: "acme".into(),
+                unix_user: "ws-acme".into(),
+                uid: 60001,
+                subuid_start: 1,
+                subuid_len: 65536,
+                home: "/srv/ws/acme".into(),
+                cpu_slice: None,
+                port_block: maurice_core::PortBlock {
+                    start: 20000,
+                    size: 500,
+                },
+                environments: vec![maurice_core::Environment {
+                    env: maurice_core::Env::Dev,
+                    projects: vec![maurice_core::Project {
+                        name: "p".into(),
+                        git_repo: None,
+                        services: vec![svc.clone()],
+                    }],
+                    bindings,
+                }],
+            };
+            maurice_quadlet::render_container(&maurice_quadlet::RenderInput {
+                workspace: &ws,
+                env: maurice_core::Env::Dev,
+                service: &svc,
+                image: "nginx",
+                version: "v1",
+                resolve_ref: &|_| None,
+                enabled: true,
+            })
+            .unwrap()
+            .content
+        };
+        let (ua, ub) = (render(&a), render(&b));
+        assert_eq!(ua, ub);
+        let env_lines: Vec<&str> = ua
+            .lines()
+            .filter(|l| l.starts_with("Environment=") || l.starts_with("Secret="))
+            .collect();
+        assert_eq!(
+            env_lines,
+            [
+                "Environment=API_URL=https://api.example.test/v1",
+                "Environment=BASE=b",
+                "Secret=tpl-dev-api-DATABASE_URL,type=env,target=DATABASE_URL",
+                "Secret=dev-token,type=env,target=TOKEN",
+                "Environment=ZED=z",
+                "Environment=a_lower=x",
+            ]
+        );
+    }
 }
