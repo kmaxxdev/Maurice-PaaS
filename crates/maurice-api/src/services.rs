@@ -168,6 +168,11 @@ pub enum PlanPayload {
         workspace_id: Uuid,
         environment: String,
         op: crate::edge::EdgeOp,
+        /// Services whose `{{svc.domain}}` / `{{svc.public_url}}` values change with
+        /// it, re-rendered as for a variable change. Plans stored before this field
+        /// refresh nothing.
+        #[serde(default)]
+        refresh: Vec<crate::variables::RefreshService>,
     },
     /// Restore a backup into a scratch service or in place (ADR-013).
     Backup {
@@ -516,6 +521,12 @@ impl Loaded {
     }
     pub(crate) fn core(&self) -> maurice_core::Workspace {
         self.core_with_variables(&self.variables)
+    }
+    /// Give a model built from other service rows this workspace's variables and
+    /// secrets, so its templates resolve as they will.
+    pub(crate) fn bind(&self, core: &mut maurice_core::Workspace) {
+        let secrets: Vec<(Option<Uuid>, String)> = self.secret_ids.keys().cloned().collect();
+        model_map::apply_bindings(core, &self.environments, &self.variables, &secrets);
     }
     /// The model as it would be with these variables instead of the stored ones.
     pub(crate) fn core_with_variables(
@@ -3331,10 +3342,23 @@ pub(crate) async fn execute(
         }
         PlanPayload::EdgeChange {
             workspace_id,
-            environment: _,
+            environment,
             op,
+            refresh,
         } => {
             crate::edge::execute_edge(state, workspace_id, op, events).await?;
+            if !refresh.is_empty() {
+                // The new address is stored now; the services using it follow.
+                crate::variables::execute_refresh(
+                    state,
+                    workspace_id,
+                    &environment,
+                    refresh,
+                    events,
+                )
+                .await?;
+                prune_ref_secrets_logged(state, workspace_id, events).await;
+            }
         }
         PlanPayload::Backup {
             workspace_id,

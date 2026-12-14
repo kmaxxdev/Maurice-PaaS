@@ -278,150 +278,191 @@ async fn plan_dependents(
 ) -> Result<(Vec<Plan>, Vec<String>), ConnectError> {
     let mut plans = Vec::new();
     let mut rebuild = Vec::new();
-    let all_findings = maurice_core::validate_workspace(core);
     for env in CoreEnv::ALL {
-        let in_env: Vec<&(CoreEnv, String, template::Usage)> =
-            deps.iter().filter(|(e, _, _)| *e == env).collect();
+        let in_env: Vec<(String, template::Usage)> = deps
+            .iter()
+            .filter(|(e, _, _)| *e == env)
+            .map(|(_, s, u)| (s.clone(), *u))
+            .collect();
         if in_env.is_empty() {
             continue;
         }
-        let Some(environment) = core.environment(env) else {
-            continue;
-        };
-        let mut changes = Vec::new();
-        let mut findings = Vec::new();
-        let mut services = Vec::new();
-        for (_, svc_name, usage) in in_env {
-            let Some(svc) = environment.services().find(|s| &s.name == svc_name) else {
-                continue;
-            };
-            let Some(full) = loaded
-                .services
-                .iter()
-                .find(|s| s.environment == env.as_str() && &s.service.name == svc_name)
-            else {
-                continue;
-            };
-            findings.extend(
-                all_findings
-                    .iter()
-                    .filter(|f| {
-                        f.target == format!("service:{svc_name}")
-                            || f.target.starts_with(&format!("env:{svc_name}/"))
-                    })
-                    .map(StoredFinding::from),
-            );
-            if usage.build {
-                rebuild.push(format!("{env}/{svc_name}"));
-                findings.push(StoredFinding {
-                    severity: "info".into(),
-                    code: "variable.rebuild".into(),
-                    message: format!(
-                        "build args of {env}/{svc_name} use {name}: its next deploy rebuilds it \
-                         (`marik service deploy {svc_name}`)"
-                    ),
-                    target: format!("service:{svc_name}"),
-                });
-            }
-            if !usage.env {
-                continue;
-            }
-            let stem = maurice_quadlet::unit_stem(env, svc_name);
-            let unit = format!("{stem}.service");
-            let last = state
-                .store
-                .latest_deployment(full.service.id)
-                .await
-                .map_err(internal)?;
-            let running = state
-                .agent
-                .unit_status(&loaded.user, &unit)
-                .await
-                .map(|s| s.active_state == "active")
-                .unwrap_or(false);
-            let (image, version) = upsert_image(svc, &core.name, &full.project.name, last.as_ref());
-            let units =
-                match render_units(core, env, svc, &image, &version, running || last.is_some()) {
-                    Ok(u) => u,
-                    Err(e) => {
-                        findings.push(StoredFinding {
-                            severity: "error".into(),
-                            code: "template.render".into(),
-                            message: e.message.clone().unwrap_or_default(),
-                            target: format!("service:{svc_name}"),
-                        });
-                        continue;
-                    }
-                };
-            let mut changed_units = Vec::new();
-            for u in units {
-                let on_disk = state
-                    .agent
-                    .read_unit(&loaded.user, &u.file_name)
-                    .await
-                    .map_err(internal)?;
-                let diff = unit_diff(on_disk.as_deref(), &u.content);
-                if !diff.is_empty() {
-                    changes.push(StoredChange {
-                        kind: "write_unit".into(),
-                        target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
-                        diff,
-                        destructive: false,
-                    });
-                    changed_units.push(u);
-                }
-            }
-            // Values that carry a secret are composed at apply time; the plan names the
-            // podman secret only.
-            let mut composed = false;
-            for e in &svc.env {
-                let maurice_core::EnvValue::Template(t) = &e.value else {
-                    continue;
-                };
-                if !template::names_used(&environment.bindings, t).contains(name) {
-                    continue;
-                }
-                if let Ok(maurice_core::refs::RefValue::Secret(secret)) =
-                    template::resolve_for_unit(core, env, svc_name, &e.key, t)
-                {
-                    composed = true;
-                    changes.push(StoredChange {
-                        kind: "set_secret".into(),
-                        target: format!("{secret} ({svc_name} env {}, composed at apply)", e.key),
-                        diff: String::new(),
-                        destructive: false,
-                    });
-                }
-            }
-            if changed_units.is_empty() && !composed {
-                continue;
-            }
-            let restart = running.then(|| unit.clone());
-            if let Some(u) = &restart {
-                changes.push(StoredChange {
-                    kind: "restart_unit".into(),
-                    target: u.clone(),
-                    diff: String::new(),
-                    destructive: false,
-                });
-            }
-            services.push(RefreshService {
-                service: svc_name.clone(),
-                units: changed_units,
-                running_unit: restart,
-            });
-        }
-        if services.is_empty() {
+        let r = plan_refresh(state, loaded, core, env, &in_env, name, &|b, t| {
+            template::names_used(b, t).contains(name)
+        })
+        .await?;
+        rebuild.extend(r.rebuild);
+        if r.services.is_empty() {
             continue;
         }
         let payload = PlanPayload::RefreshUnits {
             workspace_id: loaded.ws.id,
             environment: env.to_string(),
-            services,
+            services: r.services,
         };
-        plans.push(store_plan(state, p, loaded.ws.id, payload, changes, findings).await?);
+        plans.push(store_plan(state, p, loaded.ws.id, payload, r.changes, r.findings).await?);
     }
     Ok((plans, rebuild))
+}
+
+/// What re-rendering some services of one environment against a changed model needs.
+#[derive(Debug, Default)]
+pub(crate) struct EnvRefresh {
+    pub changes: Vec<StoredChange>,
+    pub findings: Vec<StoredFinding>,
+    pub services: Vec<RefreshService>,
+    /// `<env>/<service>` of built services whose build args changed with it.
+    pub rebuild: Vec<String>,
+}
+
+/// Re-render `targets` of `env` against `core` (the model after the change) and
+/// compare with the host: the units that differ, the composed secrets of templates
+/// `touches` says are affected, and a restart of each one that runs. `cause` names the
+/// change in messages (a variable, a reference). A job is not restarted: that would
+/// run it again; its next deploy runs it with the new values.
+pub(crate) async fn plan_refresh(
+    state: &State,
+    loaded: &Loaded,
+    core: &maurice_core::Workspace,
+    env: CoreEnv,
+    targets: &[(String, template::Usage)],
+    cause: &str,
+    touches: &(dyn Fn(&maurice_core::Bindings, &str) -> bool + Sync),
+) -> Result<EnvRefresh, ConnectError> {
+    let mut out = EnvRefresh::default();
+    let Some(environment) = core.environment(env) else {
+        return Ok(out);
+    };
+    let all_findings = maurice_core::validate_workspace(core);
+    for (svc_name, usage) in targets {
+        let Some(svc) = environment.services().find(|s| &s.name == svc_name) else {
+            continue;
+        };
+        let Some(full) = loaded
+            .services
+            .iter()
+            .find(|s| s.environment == env.as_str() && &s.service.name == svc_name)
+        else {
+            continue;
+        };
+        out.findings.extend(
+            all_findings
+                .iter()
+                .filter(|f| {
+                    f.target == format!("service:{svc_name}")
+                        || f.target.starts_with(&format!("env:{svc_name}/"))
+                })
+                .map(StoredFinding::from),
+        );
+        if usage.build {
+            out.rebuild.push(format!("{env}/{svc_name}"));
+            out.findings.push(StoredFinding {
+                severity: "info".into(),
+                code: "variable.rebuild".into(),
+                message: format!(
+                    "build args of {env}/{svc_name} use {cause}: its next deploy rebuilds it \
+                     (`marik service deploy {svc_name}`)"
+                ),
+                target: format!("service:{svc_name}"),
+            });
+        }
+        if !usage.env {
+            continue;
+        }
+        let stem = maurice_quadlet::unit_stem(env, svc_name);
+        let unit = format!("{stem}.service");
+        let last = state
+            .store
+            .latest_deployment(full.service.id)
+            .await
+            .map_err(internal)?;
+        let running = state
+            .agent
+            .unit_status(&loaded.user, &unit)
+            .await
+            .map(|s| s.active_state == "active")
+            .unwrap_or(false);
+        let (image, version) = upsert_image(svc, &core.name, &full.project.name, last.as_ref());
+        let units = match render_units(core, env, svc, &image, &version, running || last.is_some())
+        {
+            Ok(u) => u,
+            Err(e) => {
+                out.findings.push(StoredFinding {
+                    severity: "error".into(),
+                    code: "template.render".into(),
+                    message: e.message.clone().unwrap_or_default(),
+                    target: format!("service:{svc_name}"),
+                });
+                continue;
+            }
+        };
+        let mut changed_units = Vec::new();
+        for u in units {
+            let on_disk = state
+                .agent
+                .read_unit(&loaded.user, &u.file_name)
+                .await
+                .map_err(internal)?;
+            let diff = unit_diff(on_disk.as_deref(), &u.content);
+            if !diff.is_empty() {
+                out.changes.push(StoredChange {
+                    kind: "write_unit".into(),
+                    target: format!("{}/{}", loaded.ws.unix_user, u.file_name),
+                    diff,
+                    destructive: false,
+                });
+                changed_units.push(u);
+            }
+        }
+        // Values that carry a secret are composed at apply time; the plan names the
+        // podman secret only.
+        let mut composed = false;
+        for e in &svc.env {
+            let maurice_core::EnvValue::Template(t) = &e.value else {
+                continue;
+            };
+            if !touches(&environment.bindings, t) {
+                continue;
+            }
+            if let Ok(maurice_core::refs::RefValue::Secret(secret)) =
+                template::resolve_for_unit(core, env, svc_name, &e.key, t)
+            {
+                composed = true;
+                out.changes.push(StoredChange {
+                    kind: "set_secret".into(),
+                    target: format!("{secret} ({svc_name} env {}, composed at apply)", e.key),
+                    diff: String::new(),
+                    destructive: false,
+                });
+            }
+        }
+        if changed_units.is_empty() && !composed {
+            continue;
+        }
+        let is_job = svc.kind == maurice_core::ServiceKind::Job;
+        let restart = (running && !is_job).then(|| unit.clone());
+        if let Some(u) = &restart {
+            out.changes.push(StoredChange {
+                kind: "restart_unit".into(),
+                target: u.clone(),
+                diff: String::new(),
+                destructive: false,
+            });
+        } else if is_job {
+            out.changes.push(StoredChange {
+                kind: "unchanged".into(),
+                target: format!("{unit}: a job is not run here; its next deploy runs it"),
+                diff: String::new(),
+                destructive: false,
+            });
+        }
+        out.services.push(RefreshService {
+            service: svc_name.clone(),
+            units: changed_units,
+            running_unit: restart,
+        });
+    }
+    Ok(out)
 }
 
 /// Apply side of [`PlanPayload::RefreshUnits`].

@@ -573,6 +573,28 @@ pub fn usage(bindings: &Bindings, svc: &Service, name: &str) -> Usage {
     Usage { env, build }
 }
 
+/// Whether a service's env values or build args use the public address of `of`
+/// (`{{of.domain}}`, `{{of.public_url}}`): directly, inside a template or through the
+/// variables a template uses. Such values change when `of`'s routes or domains do.
+pub fn public_address_usage(bindings: &Bindings, svc: &Service, of: &str) -> Usage {
+    let hits = |refs: &[String]| {
+        refs.iter().any(|r| {
+            crate::validate::parse_ref(r)
+                .is_some_and(|(t, f)| t == of && matches!(f, "domain" | "public_url"))
+        })
+    };
+    let env = svc.env.iter().any(|e| match &e.value {
+        EnvValue::Ref(r) => hits(std::slice::from_ref(r)),
+        EnvValue::Template(t) => hits(&refs_reached(bindings, t)),
+        _ => false,
+    });
+    let build = match &svc.source {
+        Source::Build { args, .. } => args.values().any(|v| hits(&refs_reached(bindings, v))),
+        Source::Image { .. } => false,
+    };
+    Usage { env, build }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1017,5 +1039,45 @@ mod tests {
             ["{{api.domain}}", "{{postgres.host}}", "{{postgres.port}}"]
         );
         assert!(refs_reached(&b, "plain").is_empty());
+    }
+
+    #[test]
+    fn public_address_usage_follows_variables() {
+        let mut b = Bindings::default();
+        b.variables
+            .insert("API_URL".into(), "{{api.public_url}}/v1".into());
+        let mut web = svc("web", "img", ServiceKind::Stateless, vec![]);
+        web.env = vec![EnvVar {
+            key: "API".into(),
+            value: EnvValue::Template("${API_URL}".into()),
+        }];
+        assert_eq!(
+            public_address_usage(&b, &web, "api"),
+            Usage {
+                env: true,
+                build: false
+            }
+        );
+        assert_eq!(public_address_usage(&b, &web, "web"), Usage::default());
+        web.env = vec![EnvVar {
+            key: "HOST".into(),
+            value: EnvValue::Ref("{{api.domain}}".into()),
+        }];
+        assert!(public_address_usage(&b, &web, "api").env);
+        web.env = vec![EnvVar {
+            key: "HOST".into(),
+            value: EnvValue::Ref("{{api.host}}".into()),
+        }];
+        assert!(!public_address_usage(&b, &web, "api").env);
+        let mut built = web.clone();
+        built.env.clear();
+        built.source = Source::Build {
+            dockerfile: "Dockerfile".into(),
+            context: ".".into(),
+            args: [("VITE_API_URL".to_string(), "${API_URL}".to_string())].into(),
+            inputs: vec![],
+            target: None,
+        };
+        assert!(public_address_usage(&b, &built, "api").build);
     }
 }
