@@ -180,3 +180,115 @@ maurice service delete shop/prod/web [--purge-volumes] && maurice plan apply <id
 
 `--purge-volumes` removes the `.volume` units; the data stays on disk. A scratch copy restored
 from a backup is the exception: deleting it always removes its volumes and data.
+
+## Compose groundwork (being integrated)
+
+> Everything in this section is on the branch `feat/compose-groundwork` (slices S5–S7 of the
+> [design note](notes/design-compose-triggers-change-detection.md)) and lands in `main` after
+> it has been verified on a host. Names and details may still change.
+
+### Variables and template values
+
+**Variables** are plain, non-secret values, workspace-wide or per environment. An
+environment's own variable overrides the workspace one of the same name. A value may itself
+hold `${OTHER}` and `{{service.field}}`.
+
+```
+marik var set shop API_HOST api.dev.example.com --env dev
+marik var set shop DATABASE_URL '{{postgres.url}}' --env dev
+marik var list shop
+marik var delete shop API_HOST --env dev        # refused while a template needs it
+```
+
+`var set` stores the value at once and prints one plan per environment for the services that
+use it (apply them to rewrite the units and restart) plus the built services whose next deploy
+rebuilds because a build arg changed.
+
+A **template** env value mixes text with variables, secrets, built-ins and references:
+
+```json
+{ "key": "API_PUBLIC_URL", "template": "https://${API_HOST}/v1" }
+{ "key": "DATABASE_URL",   "template": "postgres://app:${PG_APP_PASSWORD}@{{postgres.host}}:5432/app" }
+```
+
+In the web form: `KEY=template:https://${API_HOST}/v1`.
+
+- Syntax: `${NAME}`, `${NAME:-default}` / `${NAME-default}`, `${NAME:?message}` /
+  `${NAME?message}`, `$$` for a literal `$`; only the braced form, so a stray `$` stays text.
+- `${NAME}` resolves to an environment variable, then a workspace variable, then a secret
+  (environment, then shared), then a built-in (`MAURICE_ENV`, `MAURICE_WORKSPACE`,
+  `MAURICE_PROJECT`, `MAURICE_SERVICE`), then the default. A name that is both a variable and a
+  secret is an error.
+- A value that touches a secret or a credential-bearing reference is composed at apply time
+  into the podman secret `tpl-<env>-<service>-<key>`; otherwise it is a plain `Environment=`
+  line.
+- Build args take the same syntax plus `${SOURCE_COMMIT}` and `${MAURICE_GIT_SHA}`; secrets
+  and credentials are refused there (they would end up in the image), as in `command` and the
+  health check. Resolved build args feed the input hash, so a variable change rebuilds only
+  the services that use it.
+
+### Public address references
+
+`{{web.domain}}` is the one public domain of `web`'s route and `{{web.public_url}}` the matching
+`https://…` URL (`http://` with TLS off). The service must have exactly one public domain;
+exposing, unexposing or changing a domain re-plans the services that read it. While a domain is
+being replaced (two domains for a moment, or none), the edge plan warns and leaves those
+services as they are until the address resolves again.
+
+### Dependencies and jobs
+
+```json
+"dependsOn": [
+  { "service": "postgres", "condition": "DEPENDENCY_CONDITION_HEALTHY" },
+  { "service": "migrate",  "condition": "DEPENDENCY_CONDITION_COMPLETED" }
+]
+```
+
+CLI: `--depends-on postgres:healthy --depends-on migrate:completed` (repeat; replaces the
+file's list). Conditions: `started` (default), `healthy` (the dependency must have a health
+check), `completed` (the dependency must be a job).
+
+- Rendered as `Wants=` + `After=` on the dependency's unit (a job only `After=`), never
+  `Requires=`, so redeploying a dependency does not restart its dependents. At boot systemd
+  orders the start; with `Notify=healthy`, `After=` waits for the health check.
+- A deploy checks each dependency first: one that is down or unhealthy is a plan finding; one
+  that is up is waited for at apply.
+- The validator refuses unknown services, cycles, `healthy` without a health check and
+  `completed` on a non-job.
+
+A **job** (`"kind": "SERVICE_KIND_JOB"`) runs to completion: a migration, a seed. It is a
+`.container` unit with `Type=oneshot` and `RemainAfterExit=yes` and no `[Install]`, so it never
+starts at boot. Exit 0 records a successful deployment; a failure fails the deploy with the
+job's last log lines. A deploy of a service behind `completed` re-runs the job when it never
+succeeded or its definition changed since its last successful run; deploying the job itself
+always runs it. Jobs are never restarted around an in-place restore.
+
+### Named volumes
+
+```json
+"volumes": [
+  { "name": "data",   "target": "/var/lib/garage/data" },
+  { "name": "config", "target": "/etc/garage", "readOnly": true }
+]
+```
+
+CLI: `--volume data:/var/lib/garage/data --volume config:/etc/garage:ro` (repeat; replaces the
+file's list). Each is a Podman volume `<env>-<service>-<name>`; host paths are refused. A
+stateful service without volumes keeps its conventional `data` volume, same name and path as
+before. Leaving a volume out of the definition stops mounting it (a plan finding); the volume
+and its data stay. An empty list on an existing service keeps its volumes.
+
+### Hardening
+
+```json
+"hardening": {
+  "readOnly": true, "tmpfs": ["/tmp"], "capDrop": ["all"], "capAdd": ["NET_BIND_SERVICE"],
+  "noNewPrivileges": true, "shmSize": "256m", "init": true,
+  "stopGracePeriod": "30s", "user": "1000:1000"
+}
+```
+
+Each field maps to one Quadlet key: `ReadOnly=`, `Tmpfs=`, `DropCapability=`, `AddCapability=`,
+`NoNewPrivileges=`, `ShmSize=`, `RunInit=`, `StopTimeout=` (default 50 s for stateful services,
+Podman's 10 s otherwise), `User=`/`Group=`. Unset fields render nothing, so existing services
+keep byte-identical units.
