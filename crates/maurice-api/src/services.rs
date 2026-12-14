@@ -1790,6 +1790,67 @@ impl Services for ServicesSvc {
         r.map_err(internal)?;
         Response::ok(Empty::default())
     }
+
+    async fn exec(
+        &self,
+        ctx: RequestContext,
+        req: ServiceRequest<'_, ExecRequest>,
+    ) -> ServiceResult<ExecResponse> {
+        let (t, loaded) = self.service_and_workspace(req.service_id).await?;
+        // A command can change anything the service can: the same bar as applying a
+        // deploy in that environment (admin behind a human token in staging and prod).
+        let p = self
+            .state
+            .require(&ctx, Need::apply().env(t.env).workspace(loaded.ws.id))
+            .await?;
+        let owned: ExecRequest = req.to_owned_message();
+        maurice_agent::validate_exec_command(&owned.command).map_err(|e| invalid(e.to_string()))?;
+        let secs = crate::exec::timeout_secs(owned.timeout_secs);
+        let target = format!("{}/{}", loaded.ws.name, t.stem);
+        let line = crate::exec::audit_command_line(&owned.command);
+        let r = self
+            .state
+            .agent
+            .exec_in_service(
+                &loaded.user,
+                &t.stem,
+                &owned.command,
+                &owned.stdin,
+                std::time::Duration::from_secs(u64::from(secs)),
+            )
+            .await;
+        let (outcome, detail) = match &r {
+            Ok(o) if o.timed_out => ("failed", format!("timed out after {secs}s: {line}")),
+            Ok(o) => (
+                if o.exit_code == 0 { "ok" } else { "failed" },
+                format!("exit {}: {line}", o.exit_code),
+            ),
+            Err(e) => ("failed", format!("{e}: {line}")),
+        };
+        auth::audit(
+            &self.state,
+            Some(&p),
+            "service.exec",
+            &target,
+            outcome,
+            detail,
+        )
+        .await;
+        let o = r.map_err(|e| match e {
+            maurice_agent::AgentError::Refused(m) => {
+                ConnectError::new(ErrorCode::FailedPrecondition, m)
+            }
+            e => internal(e),
+        })?;
+        Response::ok(ExecResponse {
+            exit_code: o.exit_code,
+            stdout: o.stdout.into(),
+            stderr: o.stderr.into(),
+            timed_out: o.timed_out,
+            truncated: o.truncated,
+            ..Default::default()
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------

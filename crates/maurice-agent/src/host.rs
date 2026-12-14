@@ -5,8 +5,8 @@
 //! ever composed from free text.
 
 use crate::{
-    Agent, AgentError, BuildResult, BuildSpec, ContainerStats, JournalLine, NewUser, Result,
-    UnitStatus, UserRef,
+    Agent, AgentError, BuildResult, BuildSpec, ContainerStats, EXEC_OUTPUT_LIMIT, ExecOutput,
+    JournalLine, NewUser, Result, UnitStatus, UserRef,
 };
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,33 @@ impl HostAgent {
         args: &[&str],
         stdin: &[u8],
     ) -> Result<String> {
+        let mut flags = Vec::new();
+        for e in env {
+            flags.push("-E");
+            flags.push(e);
+        }
+        let out = self.run_as_user_output(user, &flags, args, stdin).await?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(AgentError::Host(format!(
+                "systemd-run {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    /// The command's raw output and status through `systemd-run -M user@ --user`;
+    /// `flags` go to systemd-run before the command (`-E KEY=value`, `-p Prop=value`).
+    /// The child is killed if the future is dropped (timeouts).
+    async fn run_as_user_output(
+        &self,
+        user: &UserRef,
+        flags: &[&str],
+        args: &[&str],
+        stdin: &[u8],
+    ) -> Result<std::process::Output> {
         use tokio::io::AsyncWriteExt;
         let machine = format!("{}@", user.name);
         let mut full = vec![
@@ -93,10 +120,7 @@ impl HostAgent {
             machine.as_str(),
             "--user",
         ];
-        for e in env {
-            full.push("-E");
-            full.push(e);
-        }
+        full.extend_from_slice(flags);
         full.extend_from_slice(args);
         tracing::debug!(?full, "systemd-run");
         let mut child = Command::new("systemd-run")
@@ -107,6 +131,7 @@ impl HostAgent {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
             .spawn()
             .map_err(|e| AgentError::Host(format!("systemd-run: {e}")))?;
         if let Some(mut si) = child.stdin.take() {
@@ -115,19 +140,29 @@ impl HostAgent {
                 .map_err(|e| AgentError::Host(e.to_string()))?;
             drop(si);
         }
-        let out = child
+        child
             .wait_with_output()
             .await
-            .map_err(|e| AgentError::Host(e.to_string()))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err(AgentError::Host(format!(
-                "systemd-run {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )))
-        }
+            .map_err(|e| AgentError::Host(e.to_string()))
+    }
+
+    /// Name of the running container of a unit (`maurice.unit` label), if any.
+    async fn running_container(&self, user: &UserRef, unit_stem: &str) -> Result<Option<String>> {
+        validate_unit_stem(unit_stem)?;
+        let label = format!("label=maurice.unit={unit_stem}");
+        let names = self
+            .run_as_user_with_stdin(
+                user,
+                &["podman", "ps", "--filter", &label, "--format", "{{.Names}}"],
+                b"",
+            )
+            .await?;
+        Ok(names
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string))
     }
 
     /// `systemctl --user` of another user, as root, through systemd's own
@@ -749,23 +784,10 @@ impl Agent for HostAgent {
         user: &UserRef,
         unit_stem: &str,
     ) -> Result<Option<ContainerStats>> {
-        validate_unit_stem(unit_stem)?;
-        let label = format!("label=maurice.unit={unit_stem}");
-        let names = self
-            .run_as_user_with_stdin(
-                user,
-                &["podman", "ps", "--filter", &label, "--format", "{{.Names}}"],
-                b"",
-            )
-            .await?;
-        let Some(name) = names
-            .lines()
-            .next()
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-        else {
+        let Some(name) = self.running_container(user, unit_stem).await? else {
             return Ok(None);
         };
+        let name = name.as_str();
         let out = self
             .run_as_user_with_stdin(
                 user,
@@ -953,6 +975,59 @@ impl Agent for HostAgent {
         self.run_as_user_with_stdin(user, &full, b"").await
     }
 
+    async fn exec_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        stdin: &[u8],
+        timeout: std::time::Duration,
+    ) -> Result<ExecOutput> {
+        crate::validate_exec_command(command)?;
+        let Some(container) = self.running_container(user, unit_stem).await? else {
+            return Err(AgentError::Refused(format!(
+                "{unit_stem} has no running container"
+            )));
+        };
+        crate::validate_container_name(&container)?;
+        let secs = timeout.as_secs().max(1);
+        // systemd stops the transient unit at the limit even if this process goes away;
+        // the local timeout is a backstop a little later.
+        let max = format!("RuntimeMaxSec={secs}");
+        let mut args: Vec<&str> = vec!["podman", "exec"];
+        if !stdin.is_empty() {
+            args.push("-i");
+        }
+        // Everything after the container name is the command, flags included.
+        args.push(&container);
+        args.extend(command.iter().map(String::as_str));
+        let started = std::time::Instant::now();
+        let flags = ["-p", max.as_str()];
+        let run = self.run_as_user_output(user, &flags, &args, stdin);
+        let out = match tokio::time::timeout(std::time::Duration::from_secs(secs + 5), run).await {
+            Ok(out) => out?,
+            Err(_) => {
+                return Ok(ExecOutput {
+                    exit_code: -1,
+                    timed_out: true,
+                    ..Default::default()
+                });
+            }
+        };
+        let exit_code = out.status.code().unwrap_or(-1);
+        let timed_out = exit_code != 0 && started.elapsed().as_secs() >= secs;
+        let (stdout, t1) = cap(out.stdout);
+        let (stderr, t2) = cap(out.stderr);
+        tracing::info!(user = %user.name, unit_stem, exit_code, timed_out, "exec in service");
+        Ok(ExecOutput {
+            exit_code,
+            stdout,
+            stderr,
+            timed_out,
+            truncated: t1 || t2,
+        })
+    }
+
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()> {
         crate::validate_host_path(path)?;
         let p = std::path::Path::new(path);
@@ -989,6 +1064,13 @@ impl Agent for HostAgent {
         full.extend_from_slice(args);
         self.run("podman", &full).await
     }
+}
+
+/// Keep at most [`EXEC_OUTPUT_LIMIT`] bytes; tells whether anything was dropped.
+fn cap(mut v: Vec<u8>) -> (Vec<u8>, bool) {
+    let over = v.len() > EXEC_OUTPUT_LIMIT;
+    v.truncate(EXEC_OUTPUT_LIMIT);
+    (v, over)
 }
 
 async fn chown_recursive(root: &Path, uid: u32, gid: u32) -> Result<()> {

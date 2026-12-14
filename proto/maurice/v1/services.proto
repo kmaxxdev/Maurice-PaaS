@@ -170,6 +170,28 @@ message RestartRequest {
 message StopRequest {
   string service_id = 1;
 }
+// One-off command in the service's running container, run by the workspace user
+// through `podman exec`, without a terminal.
+message ExecRequest {
+  string service_id = 1;
+  // Program and arguments, passed as they are (no shell; use ["sh", "-c", "..."] for one).
+  // Recorded in the audit log with values that look like credentials masked; pass
+  // secrets through the container's environment, not the command line.
+  repeated string command = 2;
+  // Fed to the command's stdin; empty = no stdin.
+  bytes stdin = 3;
+  // Seconds before the command is stopped; 0 = 120, at most 1800.
+  uint32 timeout_secs = 4;
+}
+message ExecResponse {
+  // Exit status of the command; 125-127 come from podman exec itself, -1 = killed.
+  int32 exit_code = 1;
+  bytes stdout = 2;
+  bytes stderr = 3;
+  bool timed_out = 4;
+  // Each stream is cut at 1 MiB.
+  bool truncated = 5;
+}
 
 service Services {
   // scope: read
@@ -189,4 +211,6 @@ service Services {
   // scope: apply, reversible: allowed to marik
   rpc Restart(RestartRequest) returns (Empty);
   rpc Stop(StopRequest) returns (Empty);
+  // scope: apply in the service's environment (like a deploy); audited.
+  rpc Exec(ExecRequest) returns (ExecResponse);
 }

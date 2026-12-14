@@ -98,6 +98,20 @@ pub enum ServiceCommand {
     Restart { id: String },
     /// Stop a service now (reversible, no plan).
     Stop { id: String },
+    /// Run a one-off command in the service's running container and print its output;
+    /// exits with the command's status. No terminal: `marik service exec web -- pnpm admin:create`.
+    Exec {
+        id: String,
+        /// Seconds before the command is stopped (default 120, at most 1800).
+        #[arg(long, default_value_t = 0)]
+        timeout: u32,
+        /// Send this command's stdin to the command (until EOF).
+        #[arg(long)]
+        stdin: bool,
+        /// Program and arguments, after `--`. Passed as they are, without a shell.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
 }
 
 /// Overrides for the runtime fields of a JSON definition; unset flags keep the file's values.
@@ -1066,6 +1080,44 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 .await?;
             println!("restarted {id}");
         }
+        ServiceCommand::Exec {
+            id,
+            timeout,
+            stdin,
+            command,
+        } => {
+            use std::io::{Read, Write};
+            let mut input = Vec::new();
+            if stdin {
+                std::io::stdin().read_to_end(&mut input)?;
+            }
+            let r = client
+                .exec(ExecRequest {
+                    service_id: id,
+                    command,
+                    stdin: input.into(),
+                    timeout_secs: timeout,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            std::io::stdout().write_all(&r.stdout)?;
+            std::io::stdout().flush()?;
+            std::io::stderr().write_all(&r.stderr)?;
+            if r.truncated {
+                eprintln!("marik: output was cut at 1 MiB per stream");
+            }
+            if r.timed_out {
+                eprintln!("marik: the command was stopped by the timeout");
+            }
+            if r.exit_code != 0 {
+                std::process::exit(if (1..=255).contains(&r.exit_code) {
+                    r.exit_code
+                } else {
+                    1
+                });
+            }
+        }
         ServiceCommand::Stop { id } => {
             client
                 .stop(StopRequest {
@@ -1215,6 +1267,44 @@ mod tests {
         assert!(split_words("").unwrap().is_empty());
         assert!(split_words("'open").is_err());
         assert!(split_words("\"open").is_err());
+    }
+
+    #[test]
+    fn exec_takes_the_command_after_the_separator() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: ServiceCommand,
+        }
+        let t = T::try_parse_from([
+            "t",
+            "exec",
+            "web",
+            "--timeout",
+            "30",
+            "--",
+            "pnpm",
+            "admin:create",
+            "--email",
+            "a@b",
+        ])
+        .unwrap();
+        match t.c {
+            ServiceCommand::Exec {
+                id,
+                timeout,
+                stdin,
+                command,
+            } => {
+                assert_eq!(id, "web");
+                assert_eq!(timeout, 30);
+                assert!(!stdin);
+                assert_eq!(command, ["pnpm", "admin:create", "--email", "a@b"]);
+            }
+            _ => panic!("not exec"),
+        }
+        assert!(T::try_parse_from(["t", "exec", "web"]).is_err());
     }
 
     #[test]

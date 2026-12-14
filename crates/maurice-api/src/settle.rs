@@ -256,6 +256,16 @@ mod tests {
         ) -> maurice_agent::Result<Option<String>> {
             unimplemented!()
         }
+        async fn exec_in_service(
+            &self,
+            _: &UserRef,
+            _: &str,
+            _: &[String],
+            _: &[u8],
+            _: std::time::Duration,
+        ) -> maurice_agent::Result<maurice_agent::ExecOutput> {
+            unimplemented!()
+        }
         async fn podman_exec(
             &self,
             _: &UserRef,

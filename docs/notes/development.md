@@ -76,6 +76,7 @@ marik plan apply <plan-id>                               # writes units, reloads
 marik service deploy <svc-id>  &&  marik plan apply <plan-id>  # starts, waits for healthy
 marik service unit <svc-id>  /  marik service logs <svc-id> [--follow] [--raw]  /  marik service stats <svc-id>
 maurice service delete <svc-id>  &&  maurice plan apply <plan-id> --confirm
+marik service exec <svc> [--timeout 120] [--stdin] -- pnpm admin:create   # one-off command in the running container
 ```
 
 Edge (ADR-009): `host prepare` installs the host edge (`maurice-edge.service`, rootful Caddy on 80/443,
