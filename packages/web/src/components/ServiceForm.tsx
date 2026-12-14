@@ -4,6 +4,7 @@ import { ServiceSchema } from "../gen/maurice/v1/services_pb";
 import type { Service } from "../gen/maurice/v1/services_pb";
 import { ServiceKind } from "../gen/maurice/v1/common_pb";
 import type { WorkspacePorts } from "../gen/maurice/v1/workspaces_pb";
+import { ExtrasFields, createExtras } from "./ServiceExtras";
 
 /**
  * A plain form for the common case. Ports are one per line as
@@ -13,7 +14,9 @@ import type { WorkspacePorts } from "../gen/maurice/v1/workspaces_pb";
 export function ServiceForm(props: { initial?: Service; secretNames?: string[]; ports?: WorkspacePorts; onSubmit: (s: Service) => void; submitLabel?: string }) {
   const init = props.initial;
   const [name, setName] = createSignal(init?.name ?? "");
-  const [kind, setKind] = createSignal<"stateless" | "stateful">(init?.kind === ServiceKind.STATEFUL ? "stateful" : "stateless");
+  type Kind = "stateless" | "stateful" | "job";
+  const [kind, setKind] = createSignal<Kind>(init?.kind === ServiceKind.STATEFUL ? "stateful" : init?.kind === ServiceKind.JOB ? "job" : "stateless");
+  const extras = createExtras(init);
   const [sourceKind, setSourceKind] = createSignal<"image" | "build">(init?.source.case === "dockerfilePath" ? "build" : "image");
   const [image, setImage] = createSignal(init?.source.case === "imageRef" ? init.source.value : "");
   const [dockerfile, setDockerfile] = createSignal(init?.source.case === "dockerfilePath" ? init.source.value : "Dockerfile");
@@ -81,7 +84,8 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
     const lines = (v: string) => v.split("\n").map((l) => l.trim()).filter(Boolean);
     return create(ServiceSchema, {
       name: name().trim(),
-      kind: kind() === "stateful" ? ServiceKind.STATEFUL : ServiceKind.STATELESS,
+      kind: kind() === "stateful" ? ServiceKind.STATEFUL : kind() === "job" ? ServiceKind.JOB : ServiceKind.STATELESS,
+      ...extras.build(),
       source: sourceKind() === "image" ? { case: "imageRef", value: image().trim() } : { case: "dockerfilePath", value: dockerfile().trim() },
       buildContext: sourceKind() === "build" ? buildContext().trim() : "",
       buildArgs: sourceKind() === "build" ? argList : {},
@@ -122,9 +126,10 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
         </label>
         <label>
           Kind
-          <select id="sf-kind" value={kind()} onChange={(e) => setKind(e.currentTarget.value as "stateless" | "stateful")}>
+          <select id="sf-kind" value={kind()} onChange={(e) => setKind(e.currentTarget.value as Kind)}>
             <option value="stateless">stateless (blue-green later)</option>
             <option value="stateful">stateful (restart, data volume)</option>
+            <option value="job">job (runs to completion on deploy)</option>
           </select>
         </label>
         <label>
@@ -213,6 +218,7 @@ export function ServiceForm(props: { initial?: Service; secretNames?: string[]; 
           <textarea id="sf-ulimits" class="mono" style={{ "min-height": "60px" }} value={ulimits()} onInput={(e) => setUlimits(e.currentTarget.value)} />
         </label>
       </div>
+      <ExtrasFields x={extras} />
       <Show when={props.secretNames?.length}>
         <div class="muted small">Secrets in this workspace: <For each={props.secretNames}>{(n) => <code style={{ "margin-right": "6px" }}>{n}</code>}</For></div>
       </Show>

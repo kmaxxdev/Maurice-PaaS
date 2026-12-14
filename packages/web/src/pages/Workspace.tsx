@@ -10,6 +10,7 @@ import { workspaces, services, secrets, projects, errorText } from "../api";
 import { PlanDialog } from "../components/PlanDialog";
 import { ServiceForm } from "../components/ServiceForm";
 import { ENV_ORDER, envLabel, envTone } from "../env";
+import { kindLabel } from "../components/ServiceExtras";
 
 const exampleService = JSON.stringify(
   {
@@ -165,8 +166,8 @@ export function Workspace() {
                       <div class="row">
                         <span class={`dot ${stateTone(st())}`} title={st()?.activeState ?? "unknown"} />
                         <h3>{s.name}</h3>
-                        <span class="pill">{s.kind === ServiceKind.STATEFUL ? "stateful" : "stateless"}</span>
-                        <span class="muted small" style={{ "margin-left": "auto" }}>{st() ? `${st()!.activeState} (${st()!.subState})` : "no unit yet"}</span>
+                        <span class="pill">{kindLabel(s.kind)}</span>
+                        <span class="muted small" style={{ "margin-left": "auto" }}>{st() ? (s.kind === ServiceKind.JOB && st()!.subState === "exited" ? "completed" : `${st()!.activeState} (${st()!.subState})`) : "no unit yet"}</span>
                       </div>
                       <div class="muted small mono" style={{ "margin-top": "6px" }}>
                         {s.source.case === "imageRef" ? s.source.value : s.source.case === "dockerfilePath" ? `build: ${s.source.value}` : "-"}

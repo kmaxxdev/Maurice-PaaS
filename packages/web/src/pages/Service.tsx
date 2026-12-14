@@ -12,6 +12,7 @@ import { ServiceForm } from "../components/ServiceForm";
 import { Sparkline, Meter } from "../components/Sparkline";
 import { Expose } from "../components/Expose";
 import { Backups } from "../components/Backups";
+import { DepsAndVolumes, kindLabel } from "../components/ServiceExtras";
 import { envLabel, envTone } from "../env";
 import { onCleanup, createEffect } from "solid-js";
 import { stateTone } from "./Workspace";
@@ -140,7 +141,7 @@ export function ServiceView() {
         <span class={`dot ${stateTone(status())}`} />
         <h2>{svc()?.name ?? "…"}</h2>
         <Show when={svc()}>{(s) => <span class={`pill ${envTone(s().environment)}`}>{envLabel(s().environment)}</span>}</Show>
-        <Show when={svc()}>{(s) => <span class="pill">{s().kind === ServiceKind.STATEFUL ? "stateful" : "stateless"}</span>}</Show>
+        <Show when={svc()}>{(s) => <span class="pill">{kindLabel(s().kind)}</span>}</Show>
         <span class="muted small">{status() ? `${status()!.activeState} (${status()!.subState})${status()!.health ? `, ${status()!.health}` : ""}` : "no unit yet"}</span>
         <span style={{ "margin-left": "auto" }} />
         <Show when={svc()?.source.case === "dockerfilePath"}>
@@ -235,6 +236,7 @@ export function ServiceView() {
                     </table>
                   </Show>
                 </div>
+                <DepsAndVolumes service={s()} />
                 <Expose service={s()} workspaceId={params.wsId ?? ""} onPlan={setPlan} refreshKey={exposeKey()} />
                 <Show when={s().kind === ServiceKind.STATEFUL}>
                   <Backups serviceId={s().id} onPlan={setPlan} />
