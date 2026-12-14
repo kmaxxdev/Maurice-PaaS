@@ -718,7 +718,17 @@ impl Agent for HostAgent {
             }
             build_args.push(format!("{k}={v}"));
         }
-        let mut cmd: Vec<&str> = vec!["podman", "build", "--pull=newer", "-t", &image_ref];
+        // Docker format: OCI image configs have no health check, so buildah drops a
+        // Dockerfile HEALTHCHECK when writing OCI. A unit's `HealthCmd=` still wins.
+        let mut cmd: Vec<&str> = vec![
+            "podman",
+            "build",
+            "--format",
+            "docker",
+            "--pull=newer",
+            "-t",
+            &image_ref,
+        ];
         for a in &build_args {
             cmd.push("--build-arg");
             cmd.push(a);
