@@ -1592,7 +1592,12 @@ impl Services for ServicesSvc {
             ports,
             env: env_vars,
             units,
-            running_unit: running.then_some(unit),
+            // Restart only what the plan shows: a definition-only change (or a move to
+            // another project) leaves the running container alone.
+            running_unit: changes
+                .iter()
+                .any(|c| c.kind == "restart_unit")
+                .then_some(unit),
         };
         Response::ok(store_plan(&self.state, &p, wid, payload, changes, findings).await?)
     }
