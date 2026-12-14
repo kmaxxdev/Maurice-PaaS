@@ -15,6 +15,7 @@ pub mod model_map;
 pub mod services;
 pub mod settle;
 mod ui;
+pub mod variables;
 
 use std::sync::Arc;
 
@@ -40,6 +41,9 @@ pub fn router(state: Arc<services::State>) -> connectrpc::Router {
             state: state.clone(),
         }))
         .add_service(Arc::new(edge::EdgeSvc {
+            state: state.clone(),
+        }))
+        .add_service(Arc::new(variables::VariablesSvc {
             state: state.clone(),
         }))
         .add_service(Arc::new(backups::BackupsSvc { state }))

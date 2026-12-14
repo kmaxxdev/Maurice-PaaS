@@ -313,6 +313,31 @@ pub enum SecretCommand {
 }
 
 #[derive(Subcommand)]
+pub enum VarCommand {
+    /// List the variables of a workspace, workspace-wide and per environment.
+    List { workspace: String },
+    /// Set a variable. Prints one plan per environment for the services that use it
+    /// (apply them to rewrite units and restart) and the built services to redeploy.
+    Set {
+        workspace: String,
+        name: String,
+        /// May hold {{service.field}} references and other ${NAME}s.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        /// Scope the variable to one environment; without it the whole workspace sees it.
+        #[arg(long)]
+        env: Option<String>,
+    },
+    /// Delete a variable; refused while a template needs it.
+    Delete {
+        workspace: String,
+        name: String,
+        #[arg(long)]
+        env: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
 pub enum PlanCommand {
     /// Show a plan.
     Get { id: String },
@@ -1238,6 +1263,88 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 .await?
                 .into_owned();
             println!("secret {name} stored as version {}", info.version);
+        }
+    }
+    Ok(())
+}
+
+fn print_variable_change(what: &str, c: &VariableChange) {
+    println!("{what}");
+    if c.plans.is_empty() && c.rebuild.is_empty() {
+        println!("  no service uses it; nothing to apply");
+    }
+    for p in &c.plans {
+        print_plan(p);
+    }
+    for r in &c.rebuild {
+        println!("  rebuild  {r}: its build args use the variable; deploy it to rebuild");
+    }
+}
+
+pub async fn var(cmd: VarCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
+    let client = VariablesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
+    let scope = |env: Option<String>| -> anyhow::Result<Env> {
+        Ok(match env {
+            Some(e) => parse_env(&e)?,
+            None => Env::ENV_UNSPECIFIED,
+        })
+    };
+    match cmd {
+        VarCommand::List { workspace } => {
+            let resp = client
+                .list(ListVariablesRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            if resp.variables.is_empty() {
+                println!("no variables");
+            }
+            for v in &resp.variables {
+                let scope = match v.environment.as_known() {
+                    Some(Env::ENV_UNSPECIFIED) | None => "shared",
+                    _ => env_label(v.environment.as_known()),
+                };
+                println!("{:<8} {:<28} {}", scope, v.name, v.value);
+            }
+        }
+        VarCommand::Set {
+            workspace,
+            name,
+            value,
+            env,
+        } => {
+            let label = env.clone().unwrap_or_else(|| "shared".into());
+            let c = client
+                .set(SetVariableRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    environment: scope(env)?.into(),
+                    name: name.clone(),
+                    value,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            print_variable_change(&format!("variable {name} ({label}) stored"), &c);
+        }
+        VarCommand::Delete {
+            workspace,
+            name,
+            env,
+        } => {
+            let label = env.clone().unwrap_or_else(|| "shared".into());
+            let c = client
+                .delete(DeleteVariableRequest {
+                    workspace_id: names.workspace(&workspace).await?,
+                    environment: scope(env)?.into(),
+                    name: name.clone(),
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            print_variable_change(&format!("variable {name} ({label}) deleted"), &c);
         }
     }
     Ok(())

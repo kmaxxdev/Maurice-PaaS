@@ -9,6 +9,7 @@ import type { Service, ServiceStatus } from "../gen/maurice/v1/services_pb";
 import { workspaces, services, secrets, projects, errorText } from "../api";
 import { PlanDialog } from "../components/PlanDialog";
 import { ServiceForm } from "../components/ServiceForm";
+import { Variables } from "../components/Variables";
 import { ENV_ORDER, envLabel, envTone } from "../env";
 
 const exampleService = JSON.stringify(
@@ -280,6 +281,8 @@ export function Workspace() {
           </Show>
         </form>
       </div>
+
+      <Variables workspaceId={params.id ?? ""} environments={ws()?.environments ?? []} onPlan={setPlan} />
 
       <PlanDialog
         plan={plan()}

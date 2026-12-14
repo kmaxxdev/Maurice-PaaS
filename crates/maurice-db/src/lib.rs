@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod backups;
 pub mod edge;
+pub mod variables;
 
 pub use auth::{AuditRow, SessionRow, TokenRow, UserRow};
 pub use backups::{BackupJobRow, BackupPolicyRow, BackupRow, BackupTargetRow, TargetDeletion};
@@ -14,6 +15,7 @@ pub use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use time::OffsetDateTime;
 use uuid::Uuid;
+pub use variables::VariableRow;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 

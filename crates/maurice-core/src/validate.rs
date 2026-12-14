@@ -261,6 +261,17 @@ fn validate_environment(ws: &Workspace, env: &Environment, findings: &mut Vec<Fi
                             ),
                         ))
                     }
+                    Some((target, field))
+                        if names.contains(target) && matches!(field, "domain" | "public_url") =>
+                    {
+                        if let Some(why) = crate::refs::unresolved_reason(ws, env.env, r) {
+                            findings.push(Finding::error(
+                                "env.public_address",
+                                format!("env:{}/{}", s.name, e.key),
+                                why,
+                            ));
+                        }
+                    }
                     Some((target, _field)) if names.contains(target) => {}
                     Some((target, _)) => findings.push(Finding::error(
                         "env.unresolved_ref",
@@ -276,6 +287,96 @@ fn validate_environment(ws: &Workspace, env: &Environment, findings: &mut Vec<Fi
                         format!("reference '{r}' must look like {{{{service.field}}}}"),
                     )),
                 }
+            }
+        }
+        validate_templates(ws, env, s, findings);
+    }
+}
+
+fn template_finding(target: String, what: &str, e: &crate::template::TemplateError) -> Finding {
+    use crate::template::TemplateError as T;
+    let code = match e {
+        T::Syntax(_) => "template.invalid",
+        T::Unresolved(_) => "template.unresolved",
+        T::Required { .. } => "template.required",
+        T::Ref(_) => "template.unresolved_ref",
+        T::Cycle(_) => "template.cycle",
+        T::Ambiguous(_) => "template.ambiguous_name",
+        T::Sensitive => "template.secret_not_allowed",
+    };
+    Finding::error(code, target, format!("{what}: {e}"))
+}
+
+/// Template env values and build args resolve (§2.3 of the compose design note), and
+/// no secret lands where it would be written down. Commands and health checks are not
+/// templates (they keep shell `$VAR` semantics, expanded inside the container), but a
+/// credential-bearing `{{service.field}}` written into one is refused: it would end up
+/// in the unit file verbatim, and nothing would resolve it.
+fn validate_templates(
+    ws: &Workspace,
+    env: &Environment,
+    s: &crate::Service,
+    findings: &mut Vec<Finding>,
+) {
+    use crate::template;
+    for e in &s.env {
+        let EnvValue::Template(t) = &e.value else {
+            continue;
+        };
+        let target = format!("env:{}/{}", s.name, e.key);
+        let what = format!("{}/{} env {}", env.env, s.name, e.key);
+        match template::resolve(&template::Context::env_value(ws, env.env, &s.name), t) {
+            Err(err) => findings.push(template_finding(target, &what, &err)),
+            Ok(r) if r.plain().is_none() => {
+                let name = template::template_secret_name(env.env, &s.name, &e.key);
+                if name.len() > 64 {
+                    findings.push(Finding::error(
+                        "template.secret_name_too_long",
+                        target,
+                        format!(
+                            "{what}: carries a secret, delivered as podman secret '{name}', \
+                             which is longer than 64 characters; shorten the service name or key"
+                        ),
+                    ));
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    if let crate::Source::Build { .. } = &s.source
+        && let Err(errors) =
+            template::resolve_build_args(ws, env.env, s, template::BuildValues::default())
+    {
+        for (k, err) in errors {
+            let what = format!("{}/{} build arg {k}", env.env, s.name);
+            findings.push(template_finding(format!("service:{}", s.name), &what, &err));
+        }
+    }
+    let written = s
+        .command
+        .iter()
+        .map(|c| ("command", c.as_str()))
+        .chain(s.health_cmd.iter().map(|c| ("health check", c.as_str())));
+    for (what, text) in written {
+        // Scanned, not parsed: a shell command need not be a valid template.
+        let mut found = Vec::new();
+        let mut rest = text;
+        while let Some(i) = rest.find("{{") {
+            let Some(j) = rest[i..].find("}}") else { break };
+            found.push(rest[i..i + j + 2].to_string());
+            rest = &rest[i + j + 2..];
+        }
+        for r in found {
+            if crate::refs::resolve(ws, env.env, &r).is_some_and(|v| v.sensitive) {
+                findings.push(Finding::error(
+                    "template.secret_not_allowed",
+                    format!("service:{}", s.name),
+                    format!(
+                        "{}/{} {what} contains {r}, which carries a credential and would be \
+                         written into the unit; read it from an env var at run time instead",
+                        env.env, s.name
+                    ),
+                ));
             }
         }
     }
@@ -690,6 +791,7 @@ mod tests {
                 .into_iter()
                 .map(|(env, services)| Environment {
                     env,
+                    bindings: Default::default(),
                     projects: vec![Project {
                         name: "storefront".into(),
                         git_repo: None,
@@ -903,5 +1005,209 @@ mod tests {
         assert_eq!(parse_ref("{{ postgres.url }}"), Some(("postgres", "url")));
         assert_eq!(parse_ref("{{postgres}}"), None);
         assert_eq!(parse_ref("postgres.url"), None);
+    }
+
+    fn tpl(v: &str) -> EnvValue {
+        EnvValue::Template(v.into())
+    }
+
+    fn pg_with_password() -> Service {
+        let mut pg = svc("pg");
+        pg.kind = crate::ServiceKind::Stateful;
+        pg.source = Source::Image {
+            reference: "docker.io/library/postgres:18".into(),
+        };
+        pg.volumes = vec![crate::Volume {
+            source: "data".into(),
+            target: "/var/lib/postgresql".into(),
+            read_only: false,
+        }];
+        pg.env = vec![EnvVar {
+            key: "POSTGRES_PASSWORD".into(),
+            value: EnvValue::Secret("dev-pg_password".into()),
+        }];
+        pg
+    }
+
+    #[test]
+    fn templates_must_resolve() {
+        let mut api = svc("api");
+        api.env = vec![
+            EnvVar {
+                key: "API_URL".into(),
+                value: tpl("https://${API_HOST}/v1"),
+            },
+            EnvVar {
+                key: "REGION".into(),
+                value: tpl("${REGION:?set REGION for this environment}"),
+            },
+            EnvVar {
+                key: "BAD".into(),
+                value: tpl("${oops"),
+            },
+            EnvVar {
+                key: "OK".into(),
+                value: tpl("${MISSING:-fine}"),
+            },
+        ];
+        let f = validate_workspace(&ws(vec![api.clone()]));
+        assert_eq!(
+            codes(&f),
+            vec![
+                "template.unresolved",
+                "template.invalid",
+                "template.required"
+            ],
+            "{f:?}"
+        );
+        let unresolved = f.iter().find(|x| x.code == "template.unresolved").unwrap();
+        assert_eq!(unresolved.target, "env:api/API_URL");
+        assert!(
+            unresolved.message.contains("dev/api env API_URL"),
+            "{unresolved:?}"
+        );
+        assert!(unresolved.message.contains("${API_HOST}"), "{unresolved:?}");
+        let required = f.iter().find(|x| x.code == "template.required").unwrap();
+        assert!(
+            required
+                .message
+                .ends_with("set REGION for this environment"),
+            "{required:?}"
+        );
+
+        api.env.retain(|e| e.key == "API_URL" || e.key == "OK");
+        let mut w = ws(vec![api]);
+        w.environments[0]
+            .bindings
+            .variables
+            .insert("API_HOST".into(), "api.example.test".into());
+        assert!(validate_workspace(&w).is_empty());
+    }
+
+    #[test]
+    fn secrets_stay_out_of_build_args_commands_and_health_checks() {
+        let mut web = svc("web");
+        web.source = Source::Build {
+            dockerfile: "Dockerfile".into(),
+            context: ".".into(),
+            args: [
+                ("TOKEN".to_string(), "${API_TOKEN}".to_string()),
+                ("DB".to_string(), "{{pg.url}}".to_string()),
+                ("HOST".to_string(), "{{pg.host}}".to_string()),
+            ]
+            .into(),
+            inputs: vec![],
+            target: None,
+        };
+        web.command = vec!["serve".into(), "--db={{pg.password}}".into()];
+        web.health_cmd = Some("check {{pg.url}}".into());
+        let mut w = ws(vec![web, pg_with_password()]);
+        w.environments[0]
+            .bindings
+            .secrets
+            .insert("API_TOKEN".into(), "dev-API_TOKEN".into());
+        let f = validate_workspace(&w);
+        let refused: Vec<&Finding> = f
+            .iter()
+            .filter(|x| x.code == "template.secret_not_allowed")
+            .collect();
+        assert_eq!(refused.len(), 4, "{f:?}");
+        assert!(
+            refused
+                .iter()
+                .any(|x| x.message.contains("build arg TOKEN"))
+        );
+        assert!(refused.iter().any(|x| x.message.contains("build arg DB")));
+        assert!(refused.iter().any(|x| x.message.contains("command")));
+        assert!(refused.iter().any(|x| x.message.contains("health check")));
+        assert!(!f.iter().any(|x| x.message.contains("build arg HOST")));
+
+        // In an env value the same secret is fine: it is delivered as a podman secret.
+        let mut api = svc("api");
+        api.env = vec![EnvVar {
+            key: "AUTH".into(),
+            value: tpl("Bearer ${API_TOKEN}"),
+        }];
+        let mut w = ws(vec![api]);
+        w.environments[0]
+            .bindings
+            .secrets
+            .insert("API_TOKEN".into(), "dev-API_TOKEN".into());
+        assert!(validate_workspace(&w).is_empty());
+    }
+
+    #[test]
+    fn public_address_references() {
+        let route = |domains: &[&str]| crate::Route {
+            container_port: 80,
+            block_port: 8100,
+            visibility: crate::Visibility::Public,
+            domains: domains
+                .iter()
+                .map(|d| crate::Domain {
+                    name: d.to_string(),
+                    public_ip: None,
+                    tls: crate::TlsMode::Auto,
+                })
+                .collect(),
+        };
+        let mut app = svc("app");
+        app.ports = vec![Port {
+            container_port: 80,
+            published: None,
+        }];
+        let mut api = svc("api");
+        api.env = vec![
+            EnvVar {
+                key: "ORIGIN".into(),
+                value: EnvValue::Ref("{{app.public_url}}".into()),
+            },
+            EnvVar {
+                key: "CALLBACK".into(),
+                value: tpl("{{app.public_url}}/auth/callback"),
+            },
+        ];
+        let with = |domains: &[&str]| {
+            let mut a = app.clone();
+            a.routes = vec![route(domains)];
+            validate_workspace(&ws(vec![a, api.clone()]))
+        };
+        assert!(with(&["app.example.test"]).is_empty());
+        let w = {
+            let mut a = app.clone();
+            a.routes = vec![route(&["app.example.test"])];
+            ws(vec![a, api.clone()])
+        };
+        assert_eq!(
+            crate::refs::resolve_for_unit(&w, Env::Dev, "{{app.domain}}"),
+            Some(crate::refs::RefValue::Plain("app.example.test".into()))
+        );
+        assert_eq!(
+            crate::template::resolve_for_unit(
+                &w,
+                Env::Dev,
+                "api",
+                "CALLBACK",
+                "{{app.public_url}}/cb"
+            ),
+            Ok(crate::refs::RefValue::Plain(
+                "https://app.example.test/cb".into()
+            ))
+        );
+
+        let none = with(&[]);
+        assert_eq!(
+            codes(&none),
+            vec!["template.unresolved_ref", "env.public_address"],
+            "{none:?}"
+        );
+        assert!(none[0].message.contains("no public domain"), "{none:?}");
+        let several = with(&["a.example.test", "b.example.test"]);
+        assert!(
+            several.iter().all(|x| x
+                .message
+                .contains("2 public domains (a.example.test, b.example.test)")),
+            "{several:?}"
+        );
     }
 }

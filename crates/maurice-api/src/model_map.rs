@@ -176,6 +176,7 @@ pub fn service_from_proto(
         let (value_kind, value, secret_id) = match &e.value {
             Some(oneof::env_var::Value::Literal(v)) => ("literal", Some(v.clone()), None),
             Some(oneof::env_var::Value::Ref(v)) => ("ref", Some(v.clone()), None),
+            Some(oneof::env_var::Value::Template(v)) => ("template", Some(v.clone()), None),
             Some(oneof::env_var::Value::SecretName(n)) => {
                 let sid = secret_ids(n).ok_or_else(|| {
                     invalid(format!(
@@ -242,6 +243,7 @@ pub fn service_to_proto(
                 value: match e.value_kind.as_str() {
                     "literal" => e.value.clone().map(oneof::env_var::Value::Literal),
                     "ref" => e.value.clone().map(oneof::env_var::Value::Ref),
+                    "template" => e.value.clone().map(oneof::env_var::Value::Template),
                     "secret" => e
                         .secret_id
                         .and_then(secret_name)
@@ -374,6 +376,7 @@ fn stored_service_to_core(
                 let value = match e.value_kind.as_str() {
                     "literal" => maurice_core::EnvValue::Literal(e.value.clone()?),
                     "ref" => maurice_core::EnvValue::Ref(e.value.clone()?),
+                    "template" => maurice_core::EnvValue::Template(e.value.clone()?),
                     "secret" => maurice_core::EnvValue::Secret(secret_name(e.secret_id?)?),
                     _ => return None,
                 };
@@ -491,6 +494,7 @@ pub fn workspace_to_core(
                 let env = maurice_core::Env::parse(&e.name)?;
                 Some(maurice_core::Environment {
                     env,
+                    bindings: Default::default(),
                     projects: projects
                         .iter()
                         .map(|p| maurice_core::Project {
@@ -508,6 +512,34 @@ pub fn workspace_to_core(
                 })
             })
             .collect(),
+    }
+}
+
+/// Fill in each environment's [`maurice_core::Bindings`]: its own variables and
+/// secrets over the workspace-wide ones. `secrets` lists (environment id, name) of every
+/// secret; `None` = workspace-wide.
+pub fn apply_bindings(
+    core: &mut maurice_core::Workspace,
+    environments: &[EnvironmentRow],
+    variables: &[maurice_db::VariableRow],
+    secrets: &[(Option<Uuid>, String)],
+) {
+    for e in &mut core.environments {
+        let Some(row) = environments.iter().find(|r| r.name == e.env.as_str()) else {
+            continue;
+        };
+        let mut b = maurice_core::Bindings::default();
+        // Workspace-wide first, so the environment's own entry overwrites it.
+        for scope in [None, Some(row.id)] {
+            for v in variables.iter().filter(|v| v.environment_id == scope) {
+                b.variables.insert(v.name.clone(), v.value.clone());
+            }
+            for (_, name) in secrets.iter().filter(|(env, _)| *env == scope) {
+                let podman = podman_secret_name(scope.map(|_| row.name.as_str()), name);
+                b.secrets.insert(name.clone(), podman);
+            }
+        }
+        e.bindings = b;
     }
 }
 
@@ -665,5 +697,93 @@ mod tests {
         assert_eq!(row.build_inputs, serde_json::json!([]));
         assert_eq!(row.build_target, None);
         assert_eq!(row.health_retries, None);
+    }
+
+    #[test]
+    fn template_env_round_trip() {
+        let svc = Service {
+            name: "api".into(),
+            kind: ServiceKind::SERVICE_KIND_STATELESS.into(),
+            source: Some(oneof::service::Source::ImageRef("nginx".into())),
+            env: vec![EnvVar {
+                key: "API_URL".into(),
+                value: Some(oneof::env_var::Value::Template(
+                    "https://${API_HOST}/v1".into(),
+                )),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let f = full(&svc);
+        assert_eq!(f.env[0].value_kind, "template");
+        assert_eq!(
+            service_to_core(&f, &|_| None).env[0].value,
+            maurice_core::EnvValue::Template("https://${API_HOST}/v1".into())
+        );
+        assert_eq!(service_to_proto(&f, &|_| None).env, svc.env);
+    }
+
+    #[test]
+    fn environment_bindings_override_the_workspace() {
+        let wid = Uuid::now_v7();
+        let env_row = |name: &str| EnvironmentRow {
+            id: Uuid::now_v7(),
+            workspace_id: wid,
+            name: name.into(),
+            created_at: OffsetDateTime::now_utc(),
+        };
+        let (dev, prod) = (env_row("dev"), env_row("prod"));
+        let var = |env: Option<Uuid>, name: &str, value: &str| maurice_db::VariableRow {
+            id: Uuid::now_v7(),
+            workspace_id: wid,
+            environment_id: env,
+            name: name.into(),
+            value: value.into(),
+            created_at: OffsetDateTime::now_utc(),
+            updated_at: OffsetDateTime::now_utc(),
+        };
+        let mut core = maurice_core::Workspace {
+            name: "shop".into(),
+            unix_user: "ws-shop".into(),
+            uid: 1,
+            subuid_start: 1,
+            subuid_len: 1,
+            home: "/srv/ws/shop".into(),
+            cpu_slice: None,
+            port_block: maurice_core::PortBlock {
+                start: 20000,
+                size: 100,
+            },
+            environments: [maurice_core::Env::Dev, maurice_core::Env::Prod]
+                .into_iter()
+                .map(|env| maurice_core::Environment {
+                    env,
+                    bindings: Default::default(),
+                    projects: vec![],
+                })
+                .collect(),
+        };
+        apply_bindings(
+            &mut core,
+            &[dev.clone(), prod.clone()],
+            &[
+                var(Some(prod.id), "API_HOST", "api.example.test"),
+                var(None, "API_HOST", "localhost:8080"),
+                var(None, "REGION", "eu"),
+            ],
+            &[(None, "token".into()), (Some(prod.id), "token".into())],
+        );
+        let b = |env| &core.environment(env).unwrap().bindings;
+        assert_eq!(
+            b(maurice_core::Env::Dev).variables["API_HOST"],
+            "localhost:8080"
+        );
+        assert_eq!(
+            b(maurice_core::Env::Prod).variables["API_HOST"],
+            "api.example.test"
+        );
+        assert_eq!(b(maurice_core::Env::Prod).variables["REGION"], "eu");
+        assert_eq!(b(maurice_core::Env::Dev).secrets["token"], "ws-token");
+        assert_eq!(b(maurice_core::Env::Prod).secrets["token"], "prod-token");
     }
 }

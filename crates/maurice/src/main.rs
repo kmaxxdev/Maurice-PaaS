@@ -82,6 +82,11 @@ enum Command {
         #[command(subcommand)]
         command: ctl::SecretCommand,
     },
+    /// Variables: plain values templates use as ${NAME} (through the panel).
+    Var {
+        #[command(subcommand)]
+        command: ctl::VarCommand,
+    },
     /// Projects: repositories and deploy keys (through the panel).
     Project {
         #[command(subcommand)]
@@ -188,6 +193,7 @@ async fn run() -> anyhow::Result<()> {
         Command::Plan { command } => ctl::plan(command, &cli.server, tier).await?,
         Command::Service { command } => ctl::service(command, &cli.server, tier).await?,
         Command::Secret { command } => ctl::secret(command, &cli.server, tier).await?,
+        Command::Var { command } => ctl::var(command, &cli.server, tier).await?,
         Command::Project { command } => ctl::project(command, &cli.server, tier).await?,
         Command::Route { command } => ctl::route(command, &cli.server, tier).await?,
         Command::Backup { command } => backup_cmd::run(command, &cli.server, tier).await?,

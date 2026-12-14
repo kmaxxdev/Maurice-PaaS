@@ -1096,6 +1096,11 @@ pub(crate) fn dependents_of(loaded: &Loaded, env: CoreEnv, service: &str) -> Vec
                 maurice_core::EnvValue::Ref(r) => {
                     maurice_core::validate::parse_ref(r).is_some_and(|(t, _)| t == service)
                 }
+                maurice_core::EnvValue::Template(t) => {
+                    maurice_core::template::refs_in(t).iter().any(|r| {
+                        maurice_core::validate::parse_ref(r).is_some_and(|(t, _)| t == service)
+                    })
+                }
                 _ => false,
             })
         })

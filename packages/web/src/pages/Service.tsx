@@ -226,7 +226,7 @@ export function ServiceView() {
                             <tr>
                               <th class="mono">{e.key}</th>
                               <td class="mono">
-                                {e.value.case === "literal" ? e.value.value : e.value.case === "ref" ? <span class="pill accent">{e.value.value}</span> : e.value.case === "secretName" ? <span class="pill">secret {e.value.value}</span> : "-"}
+                                {e.value.case === "literal" ? e.value.value : e.value.case === "ref" ? <span class="pill accent">{e.value.value}</span> : e.value.case === "secretName" ? <span class="pill">secret {e.value.value}</span> : e.value.case === "template" ? <span class="pill accent">template {e.value.value}</span> : "-"}
                               </td>
                             </tr>
                           )}

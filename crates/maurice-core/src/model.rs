@@ -132,6 +132,23 @@ impl Workspace {
 pub struct Environment {
     pub env: Env,
     pub projects: Vec<Project>,
+    /// Variables and secret names `${NAME}` in templates resolves against.
+    #[serde(default)]
+    pub bindings: Bindings,
+}
+
+/// Names a template (`${NAME}`, see [`crate::template`]) can use inside one
+/// environment. Merged by the panel: an environment's own entry overrides the
+/// workspace-wide one of the same name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Bindings {
+    /// Plain variables: name → value. A value is itself a template, so it may hold a
+    /// reference (`{{postgres.host}}`) or another variable.
+    #[serde(default)]
+    pub variables: std::collections::BTreeMap<String, String>,
+    /// Secrets: name → Podman secret name. Only the name is known here.
+    #[serde(default)]
+    pub secrets: std::collections::BTreeMap<String, String>,
 }
 
 impl Environment {
@@ -347,6 +364,11 @@ pub enum EnvValue {
     Ref(String),
     /// Name of a podman secret; the value never appears in a unit file.
     Secret(String),
+    /// Literal text mixed with `${NAME}` variables and `{{service.field}}` references,
+    /// e.g. `https://${API_HOST}/v1` (see [`crate::template`]). Resolved by the panel;
+    /// a value that touches a secret or a credential reaches the container as a Podman
+    /// secret of its own, like a credential-bearing reference.
+    Template(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
