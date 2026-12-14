@@ -155,13 +155,22 @@ pub struct Project {
 pub enum Source {
     /// Pull by reference; digests are preferred once a deployment exists.
     Image { reference: String },
-    /// Build from a Dockerfile in the project repository; tagged by git sha.
+    /// Build from a Dockerfile in the project repository; tagged by input hash
+    /// (see [`crate::build_input`]).
     Build {
         dockerfile: String,
         context: String,
         /// `--build-arg` values, e.g. public URLs a front-end inlines at build time.
+        /// `${SOURCE_COMMIT}` and `${MAURICE_GIT_SHA}` are substituted at build time.
         #[serde(default)]
         args: std::collections::BTreeMap<String, String>,
+        /// Paths (globs) from the repository root whose contents the image depends on;
+        /// empty = the whole build context.
+        #[serde(default)]
+        inputs: Vec<String>,
+        /// Stage to build (`podman build --target`); `None` = the last stage.
+        #[serde(default)]
+        target: Option<String>,
     },
 }
 

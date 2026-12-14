@@ -86,6 +86,7 @@ export function ServiceView() {
   });
   onCleanup(() => statsAbort?.abort());
   const [plan, setPlan] = createSignal<Plan | null>(null);
+  const [rebuild, setRebuild] = createSignal(false);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal("");
   const [json, setJson] = createSignal<string | null>(null);
@@ -142,7 +143,12 @@ export function ServiceView() {
         <Show when={svc()}>{(s) => <span class="pill">{s().kind === ServiceKind.STATEFUL ? "stateful" : "stateless"}</span>}</Show>
         <span class="muted small">{status() ? `${status()!.activeState} (${status()!.subState})${status()!.health ? `, ${status()!.health}` : ""}` : "no unit yet"}</span>
         <span style={{ "margin-left": "auto" }} />
-        <button class="primary" disabled={!!busy()} onClick={() => run("deploy", async () => setPlan(await services.planDeploy({ serviceId: params.id })))}>Deploy…</button>
+        <Show when={svc()?.source.case === "dockerfilePath"}>
+          <label class="small" title="Build even if an image for the same inputs exists, without cache">
+            <input id="svc-rebuild" type="checkbox" checked={rebuild()} onChange={(e) => setRebuild(e.currentTarget.checked)} /> rebuild
+          </label>
+        </Show>
+        <button class="primary" disabled={!!busy()} onClick={() => run("deploy", async () => setPlan(await services.planDeploy({ serviceId: params.id, forceRebuild: rebuild() })))}>Deploy…</button>
         <button disabled={!!busy() || status()?.activeState !== "active"} onClick={() => run("restart", () => services.restart({ serviceId: params.id }))}>{busy() === "restart" ? "Restarting…" : "Restart"}</button>
         <button disabled={!!busy() || status()?.activeState !== "active"} onClick={() => run("stop", () => services.stop({ serviceId: params.id }))}>{busy() === "stop" ? "Stopping…" : "Stop"}</button>
         <button class="danger" disabled={!!busy()} onClick={() => run("delete", async () => setPlan(await services.planDelete({ id: params.id, purgeVolumes: true })))}>Delete…</button>

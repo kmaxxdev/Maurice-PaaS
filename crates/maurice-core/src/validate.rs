@@ -185,6 +185,7 @@ pub fn validate_workspace(ws: &Workspace) -> Vec<Finding> {
 
     for (_, s) in ws.services() {
         validate_runtime(s, &mut findings);
+        validate_build(s, &mut findings);
     }
 
     // Stateful services without a volume lose their data on every restart.
@@ -281,6 +282,52 @@ fn validate_environment(ws: &Workspace, env: &Environment, findings: &mut Vec<Fi
 }
 
 /// Health check, command and ulimits: everything that lands verbatim in the unit.
+/// Input patterns, build target and built-in variables of a built service. Whether a
+/// pattern matches anything depends on the commit, so that is checked when a deploy is
+/// planned (`build.input_matches_nothing`).
+fn validate_build(s: &crate::Service, findings: &mut Vec<Finding>) {
+    let crate::Source::Build {
+        args,
+        inputs,
+        target: build_target,
+        ..
+    } = &s.source
+    else {
+        return;
+    };
+    let target = format!("service:{}", s.name);
+    for p in inputs {
+        if let Err(e) = crate::build_input::normalize_pattern(p) {
+            findings.push(Finding::error(
+                "build.input_invalid",
+                target.clone(),
+                format!("input pattern '{p}': {e}"),
+            ));
+        }
+    }
+    if let Some(t) = build_target
+        && (t.trim().is_empty()
+            || t.starts_with('-')
+            || !t
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    {
+        findings.push(Finding::error(
+            "build.target_invalid",
+            target.clone(),
+            format!("build target '{t}' must be a stage name"),
+        ));
+    }
+    if crate::build_input::uses_builtin(args, crate::build_input::MAURICE_GIT_SHA) {
+        findings.push(Finding::warning(
+            "build.arg_per_commit",
+            target,
+            "a build arg uses ${MAURICE_GIT_SHA}: every commit rebuilds this service \
+             (${SOURCE_COMMIT} changes only with the service's inputs)",
+        ));
+    }
+}
+
 fn validate_runtime(s: &crate::Service, findings: &mut Vec<Finding>) {
     let target = format!("service:{}", s.name);
     // A line break would end the directive and let a value write its own unit lines.
@@ -540,6 +587,40 @@ mod tests {
         disabled.health_cmd = Some(HEALTH_CMD_NONE.into());
         disabled.health = HealthTiming::default();
         assert!(validate_workspace(&ws(vec![disabled])).is_empty());
+    }
+
+    #[test]
+    fn build_inputs_and_target() {
+        let mut api = svc("api");
+        api.source = Source::Build {
+            dockerfile: "docker/app.Dockerfile".into(),
+            context: ".".into(),
+            args: [("SERVICE".to_string(), "api".to_string())].into(),
+            inputs: vec!["services/api/**".into(), "package.json".into()],
+            target: Some("runtime".into()),
+        };
+        assert!(validate_workspace(&ws(vec![api.clone()])).is_empty());
+
+        let mut bad = api.clone();
+        if let Source::Build { inputs, target, .. } = &mut bad.source {
+            inputs.push("../outside".into());
+            *target = Some("a b".into());
+        }
+        let f = validate_workspace(&ws(vec![bad]));
+        assert_eq!(
+            codes(&f),
+            vec!["build.input_invalid", "build.target_invalid"],
+            "{f:?}"
+        );
+
+        let mut per_commit = api;
+        if let Source::Build { args, .. } = &mut per_commit.source {
+            args.insert("REV".into(), "${MAURICE_GIT_SHA}".into());
+        }
+        assert_eq!(
+            codes(&validate_workspace(&ws(vec![per_commit]))),
+            vec!["build.arg_per_commit"]
+        );
     }
 
     #[test]

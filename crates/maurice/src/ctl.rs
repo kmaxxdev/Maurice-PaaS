@@ -86,11 +86,25 @@ pub enum ServiceCommand {
         /// Environment to place the service in (required for a new service).
         #[arg(long)]
         env: Option<String>,
+        // Boxed: the flags dwarf the other variants.
         #[command(flatten)]
-        runtime: RuntimeFlags,
+        runtime: Box<RuntimeFlags>,
+        #[command(flatten)]
+        build: BuildFlags,
     },
-    /// Plan starting (or restarting) a service from its units.
-    Deploy { id: String },
+    /// Plan starting (or restarting) a service from its units. A built service builds
+    /// only when its inputs changed and reuses an existing image for the same inputs.
+    Deploy {
+        id: String,
+        /// Branch, tag or commit to build (pinned to a commit in the plan); default: the
+        /// project's ref.
+        #[arg(long = "ref", value_name = "REF")]
+        git_ref: Option<String>,
+        /// Build even if an image for the same inputs exists, without layer cache and
+        /// pulling base images again.
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Plan deleting a service. Destructive.
     Delete {
         id: String,
@@ -148,6 +162,30 @@ pub struct RuntimeFlags {
         allow_hyphen_values = true
     )]
     ulimits: Vec<String>,
+}
+
+/// Overrides for the build fields of a JSON definition; unset flags keep the file's values.
+#[derive(clap::Args, Default)]
+pub struct BuildFlags {
+    /// Path or glob the image depends on, from the repository root; repeat the flag.
+    /// Replaces the file's list, e.g. --input 'services/api/**' --input package.json.
+    /// Without inputs the whole build context counts.
+    #[arg(long = "input", value_name = "GLOB")]
+    inputs: Vec<String>,
+    /// Dockerfile stage to build (`--target`); an empty string builds the last stage.
+    #[arg(long)]
+    build_target: Option<String>,
+}
+
+impl BuildFlags {
+    fn apply(self, svc: &mut Service) {
+        if !self.inputs.is_empty() {
+            svc.build_inputs = self.inputs;
+        }
+        if let Some(t) = self.build_target {
+            svc.build_target = t;
+        }
+    }
 }
 
 impl RuntimeFlags {
@@ -1036,10 +1074,12 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
             project,
             env,
             runtime,
+            build,
         } => {
             let text = std::fs::read_to_string(&file)?;
             let mut svc: Service = serde_json::from_str(&text)?;
             runtime.apply(&mut svc)?;
+            build.apply(&mut svc);
             let environment = match env {
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
@@ -1061,10 +1101,16 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 .into_owned();
             print_plan(&p);
         }
-        ServiceCommand::Deploy { id } => {
+        ServiceCommand::Deploy {
+            id,
+            git_ref,
+            rebuild,
+        } => {
             let p = client
                 .plan_deploy(PlanDeployRequest {
                     service_id: names.service(&id).await?,
+                    version: git_ref.unwrap_or_default(),
+                    force_rebuild: rebuild,
                     ..Default::default()
                 })
                 .await?
@@ -1333,6 +1379,58 @@ mod tests {
             log_line(1_792_745_707, 0, "a\r\n", plus3),
             "2026-10-23 11:55:07.000  a"
         );
+    }
+
+    #[test]
+    fn deploy_and_build_flags() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: ServiceCommand,
+        }
+        match T::try_parse_from(["t", "deploy", "api", "--rebuild", "--ref", "v1.2"])
+            .unwrap()
+            .c
+        {
+            ServiceCommand::Deploy {
+                id,
+                git_ref,
+                rebuild,
+            } => {
+                assert_eq!(id, "api");
+                assert_eq!(git_ref.as_deref(), Some("v1.2"));
+                assert!(rebuild);
+            }
+            _ => panic!("not deploy"),
+        }
+        match T::try_parse_from([
+            "t",
+            "upsert",
+            "shop",
+            "-f",
+            "api.json",
+            "--input",
+            "services/api/**",
+            "--input",
+            "package.json",
+            "--build-target",
+            "runtime",
+        ])
+        .unwrap()
+        .c
+        {
+            ServiceCommand::Upsert { build, .. } => {
+                let mut svc = Service {
+                    build_inputs: vec!["from-file/**".into()],
+                    ..Default::default()
+                };
+                build.apply(&mut svc);
+                assert_eq!(svc.build_inputs, ["services/api/**", "package.json"]);
+                assert_eq!(svc.build_target, "runtime");
+            }
+            _ => panic!("not upsert"),
+        }
     }
 
     #[test]

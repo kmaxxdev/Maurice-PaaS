@@ -70,6 +70,11 @@ message PlannedChange {
     KIND_BACKUP = 13;
     // A backup is restored into a database.
     KIND_RESTORE = 14;
+    // A built service's inputs are the same as in its latest deployment: no build.
+    KIND_UNCHANGED = 15;
+    // An image for the service's inputs already exists (another environment, a revert):
+    // it is used instead of building.
+    KIND_REUSE_IMAGE = 16;
   }
   Kind kind = 1;
   // Human-readable target, e.g. "ws-shop/web.container".

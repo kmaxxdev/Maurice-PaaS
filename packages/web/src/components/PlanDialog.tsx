@@ -18,6 +18,10 @@ const kindLabel: Record<number, string> = {
   [PlannedChange_Kind.SET_SECRET]: "set secret",
   [PlannedChange_Kind.BUILD_IMAGE]: "build image",
   [PlannedChange_Kind.MOVE_SERVICE]: "move service",
+  [PlannedChange_Kind.BACKUP]: "backup",
+  [PlannedChange_Kind.RESTORE]: "restore",
+  [PlannedChange_Kind.UNCHANGED]: "unchanged",
+  [PlannedChange_Kind.REUSE_IMAGE]: "reuse image",
 };
 
 const sevClass: Record<number, string> = { [Severity.ERROR]: "danger", [Severity.WARNING]: "warn", [Severity.INFO]: "accent" };
