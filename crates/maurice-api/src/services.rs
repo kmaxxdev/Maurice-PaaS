@@ -675,18 +675,6 @@ fn requested_environments(envs: &[buffa::EnumValue<Env>]) -> Result<Vec<CoreEnv>
     Ok(out)
 }
 
-/// Health checks for well-known images so `Notify=healthy` works out of the box.
-fn default_health_cmd(image: Option<&str>) -> Option<String> {
-    let i = image?;
-    if i.contains("postgres") {
-        Some("pg_isready -U postgres".into())
-    } else if i.contains("dragonfly") || i.contains("valkey") || i.contains("redis") {
-        Some("redis-cli ping".into())
-    } else {
-        None
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Workspaces
 // ---------------------------------------------------------------------------
@@ -1370,10 +1358,10 @@ impl Services for ServicesSvc {
         if let Some(e) = existing {
             row.created_at = e.service.created_at;
         }
-        // No health command given: the default for well-known images, as before.
-        if row.health_cmd.is_none() {
-            row.health_cmd = default_health_cmd(row.image_ref.as_deref());
-        }
+        // No health command given (or the old fixed PostgreSQL default, which a client
+        // round-trips from an earlier upsert): the default for well-known images.
+        let defaulted = row.health_cmd.is_none()
+            || row.health_cmd.as_deref() == Some(maurice_core::refs::LEGACY_PG_HEALTH_CMD);
 
         // Validate the workspace as it would be after the change.
         let mut core = loaded.core();
@@ -1392,7 +1380,11 @@ impl Services for ServicesSvc {
             env: env_vars.clone(),
             routes: existing.map(|e| e.routes.clone()).unwrap_or_default(),
         };
-        let core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        let mut core_svc = model_map::service_to_core(&new_full, &loaded.secret_podman_name());
+        if defaulted {
+            row.health_cmd = maurice_core::refs::default_health_cmd(&core_svc);
+            core_svc.health_cmd = row.health_cmd.clone();
+        }
         let core_env_model = match core.environments.iter_mut().find(|e| e.env == env) {
             Some(e) => e,
             None => {

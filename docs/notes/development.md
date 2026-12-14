@@ -110,7 +110,8 @@ without a per-user alias file. Re-run `host prepare` on an existing host to get 
 
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
 `literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
-default for postgres / redis-like images, `none` = off), `healthInterval`, `healthTimeout`,
+default for postgres / redis-like images, `none` = off; the PostgreSQL default is
+`pg_isready -U $POSTGRES_USER [-d $POSTGRES_DB]`, read from the container's env when the service sets them), `healthInterval`, `healthTimeout`,
 `healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
 entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them with
 `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`,
