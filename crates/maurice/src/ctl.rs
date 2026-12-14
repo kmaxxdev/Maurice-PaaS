@@ -62,6 +62,9 @@ pub enum ServiceCommand {
         /// Keep printing new lines until interrupted.
         #[arg(long, short = 'f')]
         follow: bool,
+        /// Print entries as they come: epoch seconds, [journald priority], message.
+        #[arg(long)]
+        raw: bool,
     },
     /// Stream resource usage of a service's container.
     Stats {
@@ -600,6 +603,38 @@ fn env_label(e: Option<Env>) -> &'static str {
     }
 }
 
+static LOCAL_OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+
+/// Read the local UTC offset; call while the process is still single-threaded.
+pub fn init_local_offset() {
+    if let Ok(o) = time::UtcOffset::current_local_offset() {
+        let _ = LOCAL_OFFSET.set(o);
+    }
+}
+
+fn local_offset() -> time::UtcOffset {
+    LOCAL_OFFSET.get().copied().unwrap_or(time::UtcOffset::UTC)
+}
+
+/// One journal entry as `2026-12-14 10:23:45.123  message`, local time, trailing
+/// newlines dropped so entries do not come out double-spaced.
+fn log_line(secs: i64, nanos: i32, message: &str, offset: time::UtcOffset) -> String {
+    let at = time::OffsetDateTime::from_unix_timestamp(secs)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+        .to_offset(offset);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}  {}",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        nanos.clamp(0, 999_999_999) / 1_000_000,
+        message.trim_end_matches(['\n', '\r'])
+    )
+}
+
 fn print_json<T: serde::Serialize>(v: &T) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
@@ -947,7 +982,12 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 }
             }
         }
-        ServiceCommand::Logs { id, tail, follow } => {
+        ServiceCommand::Logs {
+            id,
+            tail,
+            follow,
+            raw,
+        } => {
             let mut stream = client
                 .logs(LogsRequest {
                     service_id: id,
@@ -958,8 +998,16 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 .await?;
             while let Some(msg) = stream.message().await? {
                 let l = msg.to_owned_message();
-                let secs = l.time.as_option().map(|t| t.seconds).unwrap_or(0);
-                println!("{secs} [{}] {}", l.priority, l.message);
+                let (secs, nanos) = l
+                    .time
+                    .as_option()
+                    .map(|t| (t.seconds, t.nanos))
+                    .unwrap_or((0, 0));
+                if raw {
+                    println!("{secs} [{}] {}", l.priority, l.message);
+                } else {
+                    println!("{}", log_line(secs, nanos, &l.message, local_offset()));
+                }
             }
         }
         ServiceCommand::Upsert {
@@ -1167,6 +1215,20 @@ mod tests {
         assert!(split_words("").unwrap().is_empty());
         assert!(split_words("'open").is_err());
         assert!(split_words("\"open").is_err());
+    }
+
+    #[test]
+    fn log_lines_are_readable() {
+        let utc = time::UtcOffset::UTC;
+        assert_eq!(
+            log_line(1_792_745_707, 123_456_789, "ready\n", utc),
+            "2026-10-23 08:55:07.123  ready"
+        );
+        let plus3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+        assert_eq!(
+            log_line(1_792_745_707, 0, "a\r\n", plus3),
+            "2026-10-23 11:55:07.000  a"
+        );
     }
 
     #[test]

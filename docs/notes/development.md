@@ -74,7 +74,7 @@ marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan s
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads
 marik service deploy <svc-id>  &&  marik plan apply <plan-id>  # starts, waits for healthy
-marik service unit <svc-id>  /  marik service logs <svc-id> [--follow]  /  marik service stats <svc-id>
+marik service unit <svc-id>  /  marik service logs <svc-id> [--follow] [--raw]  /  marik service stats <svc-id>
 maurice service delete <svc-id>  &&  maurice plan apply <plan-id> --confirm
 ```
 
