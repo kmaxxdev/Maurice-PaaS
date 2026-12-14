@@ -65,6 +65,10 @@ maurice workspace delete <id> --purge     # destructive plan
 maurice plan apply <plan-id> --confirm    # marik refuses this one
 ```
 
+Every argument that names a workspace, service or project takes the id or the name. A service is
+`<service>`, `<workspace>/<service>`, `<env>/<service>` or `<workspace>/<env>/<service>`; the CLI
+says which candidates match when a name is ambiguous (`marik service logs shop/prod/web`).
+
 Services and secrets:
 
 ```
@@ -74,8 +78,9 @@ marik service upsert <ws> -f examples/postgres-service.json --env dev   # plan s
 marik service list <ws> [--env prod]
 marik plan apply <plan-id>                               # writes units, reloads
 marik service deploy <svc-id>  &&  marik plan apply <plan-id>  # starts, waits for healthy
-marik service unit <svc-id>  /  marik service logs <svc-id> [--follow]  /  marik service stats <svc-id>
+marik service unit <svc-id>  /  marik service logs <svc-id> [--follow] [--raw]  /  marik service stats <svc-id>
 maurice service delete <svc-id>  &&  maurice plan apply <plan-id> --confirm
+marik service exec <svc> [--timeout 120] [--stdin] -- pnpm admin:create   # one-off command in the running container
 ```
 
 Edge (ADR-009): `host prepare` installs the host edge (`maurice-edge.service`, rootful Caddy on 80/443,
@@ -102,9 +107,16 @@ human token; tokens for bots are created with "human" off. Every state change wr
 (Settings page or `Auth.ListAudit`). The CLI sends its tier (`marik`, `maurice`, …) in the
 `Maurice-Tier` header so the audit log shows how a change was made.
 
+Short image names resolve to Docker Hub: `host prepare` writes
+`/etc/containers/registries.conf.d/50-maurice.conf` (`unqualified-search-registries = ["docker.io"]`,
+`short-name-mode = "permissive"`), read by every workspace user, so `FROM caddy:2-alpine` builds
+without a per-user alias file. Re-run `host prepare` on an existing host to get it. A service's
+`imageRef` is stored qualified the same way (`postgres:18-alpine` → `docker.io/library/postgres:18-alpine`).
+
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
 `literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
-default for postgres / redis-like images, `none` = off), `healthInterval`, `healthTimeout`,
+default for postgres / redis-like images, `none` = off; the PostgreSQL default is
+`pg_isready -U $POSTGRES_USER [-d $POSTGRES_DB]`, read from the container's env when the service sets them), `healthInterval`, `healthTimeout`,
 `healthRetries`, `healthStartPeriod` (Podman durations), `command[]` (`Exec=`, one argument per
 entry) and `ulimits[]` (`memlock=-1:-1`). `marik service upsert` overrides them with
 `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`,

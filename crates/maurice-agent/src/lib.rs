@@ -1,6 +1,8 @@
 //! The agent is the only part of Maurice that touches the host. Its surface is
-//! this trait and nothing else: no "run a command", no shell. Every method is
-//! one of the operations listed in ADR-002, and every call is logged.
+//! this trait and nothing else: no "run a command" on the host, no shell. Every
+//! method is one of the operations listed in ADR-002, and every call is logged.
+//! The one free-form command, [`Agent::exec_in_service`], runs inside a service's
+//! container as its unprivileged workspace user, never on the host.
 //!
 //! [`DryRunAgent`] records what it would do; [`HostAgent`] does it, as root,
 //! through fixed system tools.
@@ -110,6 +112,18 @@ pub trait Agent: Send + Sync {
 
     // --- run a command inside a running container of the workspace user ---
     async fn podman_exec(&self, user: &UserRef, container: &str, args: &[&str]) -> Result<String>;
+    /// Run an operator's one-off command in the running container of a service (found by
+    /// its `maurice.unit` label), as the workspace user, non-interactively. A non-zero exit
+    /// is a result, not an error; the call is bounded by `timeout` and each output stream
+    /// by [`EXEC_OUTPUT_LIMIT`].
+    async fn exec_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        stdin: &[u8],
+        timeout: std::time::Duration,
+    ) -> Result<ExecOutput>;
 
     // --- the host edge: files under /etc/maurice and a rootful container ---
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()>;
@@ -157,6 +171,40 @@ pub fn validate_container_name(name: &str) -> Result<()> {
         Err(AgentError::Refused(format!(
             "invalid container name '{name}'"
         )))
+    }
+}
+
+/// Bytes kept of each of stdout and stderr of [`Agent::exec_in_service`].
+pub const EXEC_OUTPUT_LIMIT: usize = 1024 * 1024;
+/// Longest command line (all arguments together) accepted for an exec.
+pub const EXEC_COMMAND_LIMIT: usize = 64 * 1024;
+
+/// What a command run in a container produced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecOutput {
+    /// The command's exit status; 125-127 come from `podman exec` itself (no such
+    /// container, not executable, not found), -1 when there is none (killed).
+    pub exit_code: i32,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// The timeout ended the command.
+    pub timed_out: bool,
+    /// Output beyond [`EXEC_OUTPUT_LIMIT`] was dropped.
+    pub truncated: bool,
+}
+
+/// A command for an exec: at least a program, no NUL bytes, bounded length.
+pub fn validate_exec_command(command: &[String]) -> Result<()> {
+    let total: usize = command.iter().map(|a| a.len() + 1).sum();
+    let ok = command.first().is_some_and(|p| !p.trim().is_empty())
+        && !command.iter().any(|a| a.contains('\0'))
+        && total <= EXEC_COMMAND_LIMIT;
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(
+            "command must name a program, without NUL bytes, at most 64 KiB".into(),
+        ))
     }
 }
 
@@ -272,6 +320,12 @@ pub enum Op {
         user: String,
         container: String,
         args: Vec<String>,
+    },
+    /// The command line is recorded as given; stdin and output are not.
+    ExecInService {
+        user: String,
+        unit_stem: String,
+        command: Vec<String>,
     },
     WriteHostFile {
         path: String,
@@ -449,6 +503,22 @@ impl Agent for DryRunAgent {
         });
         Ok(String::new())
     }
+    async fn exec_in_service(
+        &self,
+        user: &UserRef,
+        unit_stem: &str,
+        command: &[String],
+        _stdin: &[u8],
+        _timeout: std::time::Duration,
+    ) -> Result<ExecOutput> {
+        validate_exec_command(command)?;
+        self.record(Op::ExecInService {
+            user: user.name.clone(),
+            unit_stem: unit_stem.into(),
+            command: command.to_vec(),
+        });
+        Ok(ExecOutput::default())
+    }
     async fn write_host_file(&self, path: &str, content: &str) -> Result<()> {
         validate_host_path(path)?;
         self.record(Op::WriteHostFile {
@@ -468,5 +538,21 @@ impl Agent for DryRunAgent {
             args: args.iter().map(|a| a.to_string()).collect(),
         });
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_commands() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(validate_exec_command(&v(&["pnpm", "admin:create", "--email", "a@b"])).is_ok());
+        assert!(validate_exec_command(&v(&["sh", "-c", "echo $HOME"])).is_ok());
+        assert!(validate_exec_command(&[]).is_err());
+        assert!(validate_exec_command(&v(&["", "x"])).is_err());
+        assert!(validate_exec_command(&v(&["echo", "a\0b"])).is_err());
+        assert!(validate_exec_command(&["x".repeat(EXEC_COMMAND_LIMIT + 1)]).is_err());
     }
 }

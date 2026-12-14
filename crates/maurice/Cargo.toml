@@ -18,7 +18,7 @@ maurice-core = { workspace = true }
 maurice-quadlet = { workspace = true }
 maurice-db = { workspace = true }
 uuid = { workspace = true }
-time = { workspace = true }
+time = { workspace = true, features = ["local-offset"] }
 connectrpc = { workspace = true }
 http = { workspace = true }
 rpassword = { workspace = true }

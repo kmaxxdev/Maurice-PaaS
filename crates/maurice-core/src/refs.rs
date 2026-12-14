@@ -281,6 +281,50 @@ pub fn resolve(ws: &Workspace, env: Env, r: &str) -> Option<Resolved> {
     }
 }
 
+/// The default health check that was stored for PostgreSQL images before the check
+/// followed `POSTGRES_USER`; an upsert treats it as "no command given".
+pub const LEGACY_PG_HEALTH_CMD: &str = "pg_isready -U postgres";
+
+/// Health check for well-known images when the service names none, so `Notify=healthy`
+/// works out of the box. PostgreSQL checks as the service's own role and database:
+/// when `POSTGRES_USER` / `POSTGRES_DB` are set (literal, secret or reference) the
+/// command reads them from the container's environment at check time, so a value kept
+/// in a secret never reaches the unit. Without them the image defaults apply (role
+/// `postgres`, database named after the role), which `pg_isready -U <role>` already
+/// implies. The renderer escapes `$` for systemd; Podman runs the string with `sh -c`.
+pub fn default_health_cmd(svc: &Service) -> Option<String> {
+    let Source::Image { reference } = &svc.source else {
+        return None;
+    };
+    let declared = |k: &str| {
+        svc.env
+            .iter()
+            .any(|e| e.key == k && !matches!(&e.value, EnvValue::Literal(v) if v.trim().is_empty()))
+    };
+    if ["postgres", "postgis", "pgvector", "timescale"]
+        .iter()
+        .any(|n| reference.contains(n))
+    {
+        let mut cmd = String::from("pg_isready -U ");
+        cmd.push_str(if declared(PG_USER) {
+            "$POSTGRES_USER"
+        } else {
+            "postgres"
+        });
+        if declared(PG_DB) {
+            cmd.push_str(" -d $POSTGRES_DB");
+        }
+        Some(cmd)
+    } else if ["dragonfly", "valkey", "redis"]
+        .iter()
+        .any(|n| reference.contains(n))
+    {
+        Some("redis-cli ping".into())
+    } else {
+        None
+    }
+}
+
 /// Join adjacent text pieces so a plain value is a single piece.
 fn merge_text(pieces: Vec<Piece>) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::with_capacity(pieces.len());
@@ -578,5 +622,57 @@ mod tests {
         assert_eq!(percent_encode("a-Z_0.~"), "a-Z_0.~");
         assert_eq!(percent_encode("p@ss word/#?"), "p%40ss%20word%2F%23%3F");
         assert_eq!(percent_encode("ü"), "%C3%BC");
+    }
+
+    #[test]
+    fn postgres_default_check_follows_the_service_role() {
+        let lit = |v: &str| EnvValue::Literal(v.into());
+        let sec = |v: &str| EnvValue::Secret(v.into());
+        let pg = |env| {
+            svc(
+                "db",
+                "docker.io/library/postgres:18",
+                ServiceKind::Stateful,
+                5432,
+                env,
+            )
+        };
+        assert_eq!(
+            default_health_cmd(&pg(vec![("POSTGRES_PASSWORD", sec("pg"))])).as_deref(),
+            Some(LEGACY_PG_HEALTH_CMD)
+        );
+        assert_eq!(
+            default_health_cmd(&pg(vec![("POSTGRES_USER", lit("app"))])).as_deref(),
+            Some("pg_isready -U $POSTGRES_USER")
+        );
+        assert_eq!(
+            default_health_cmd(&pg(vec![
+                ("POSTGRES_USER", sec("dev-pg_user")),
+                ("POSTGRES_DB", lit("shop")),
+            ]))
+            .as_deref(),
+            Some("pg_isready -U $POSTGRES_USER -d $POSTGRES_DB")
+        );
+        // An empty literal means the image default.
+        assert_eq!(
+            default_health_cmd(&pg(vec![("POSTGRES_USER", lit(""))])).as_deref(),
+            Some(LEGACY_PG_HEALTH_CMD)
+        );
+        let df = svc(
+            "cache",
+            "docker.dragonflydb.io/dragonflydb/dragonfly",
+            ServiceKind::Stateful,
+            6379,
+            vec![],
+        );
+        assert_eq!(default_health_cmd(&df).as_deref(), Some("redis-cli ping"));
+        let web = svc(
+            "web",
+            "docker.io/library/caddy:2",
+            ServiceKind::Stateless,
+            80,
+            vec![],
+        );
+        assert_eq!(default_health_cmd(&web), None);
     }
 }

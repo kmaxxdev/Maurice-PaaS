@@ -562,6 +562,25 @@ mod tests {
     }
 
     #[test]
+    fn postgres_default_check_reads_the_container_env() {
+        let ws = fixture();
+        let mut svc = pg(&ws).clone();
+        svc.env.push(EnvVar {
+            key: "POSTGRES_USER".into(),
+            value: EnvValue::Secret("pg_user".into()),
+        });
+        svc.env.push(EnvVar {
+            key: "POSTGRES_DB".into(),
+            value: EnvValue::Literal("shop".into()),
+        });
+        svc.health_cmd = maurice_core::refs::default_health_cmd(&svc);
+        let c = render(&svc);
+        assert!(c.contains("HealthCmd=pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB\n"));
+        assert!(c.contains("Secret=pg_user,type=env,target=POSTGRES_USER\n"));
+        assert!(c.contains("Notify=healthy\n"));
+    }
+
+    #[test]
     fn credential_refs_become_secrets() {
         let ws = fixture();
         let mut svc = web(&ws).clone();

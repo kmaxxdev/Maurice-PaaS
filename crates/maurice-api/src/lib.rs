@@ -8,6 +8,7 @@ pub mod proto {
 pub mod auth;
 pub mod crypto;
 pub mod edge;
+pub mod exec;
 pub mod model_map;
 pub mod services;
 pub mod settle;

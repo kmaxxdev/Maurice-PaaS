@@ -2,6 +2,7 @@
 //! `marik` and `maurice` do for day-to-day work; `host` commands bypass the
 //! panel and are for the host itself.
 
+use crate::resolve::Resolver;
 use crate::tier::Tier;
 use clap::Subcommand;
 use connectrpc::client::{ClientConfig, HttpClient};
@@ -62,6 +63,9 @@ pub enum ServiceCommand {
         /// Keep printing new lines until interrupted.
         #[arg(long, short = 'f')]
         follow: bool,
+        /// Print entries as they come: epoch seconds, [journald priority], message.
+        #[arg(long)]
+        raw: bool,
     },
     /// Stream resource usage of a service's container.
     Stats {
@@ -95,6 +99,20 @@ pub enum ServiceCommand {
     Restart { id: String },
     /// Stop a service now (reversible, no plan).
     Stop { id: String },
+    /// Run a one-off command in the service's running container and print its output;
+    /// exits with the command's status. No terminal: `marik service exec web -- pnpm admin:create`.
+    Exec {
+        id: String,
+        /// Seconds before the command is stopped (default 120, at most 1800).
+        #[arg(long, default_value_t = 0)]
+        timeout: u32,
+        /// Send this command's stdin to the command (until EOF).
+        #[arg(long)]
+        stdin: bool,
+        /// Program and arguments, after `--`. Passed as they are, without a shell.
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
 }
 
 /// Overrides for the runtime fields of a JSON definition; unset flags keep the file's values.
@@ -359,7 +377,7 @@ fn save_token(token: &str) -> anyhow::Result<PathBuf> {
 }
 
 /// Client configuration: the stored token as a bearer and the tier for the audit log.
-fn config(server: &str, tier: Tier) -> anyhow::Result<ClientConfig> {
+pub(crate) fn config(server: &str, tier: Tier) -> anyhow::Result<ClientConfig> {
     let mut headers = http::HeaderMap::new();
     if let Some(t) = stored_token() {
         headers.insert(http::header::AUTHORIZATION, format!("Bearer {t}").parse()?);
@@ -382,11 +400,12 @@ fn parse_tls(s: &str) -> anyhow::Result<TlsMode> {
 
 pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = EdgeClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         RouteCommand::List { workspace } => {
             let resp = client
                 .list_routes(ListRoutesRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -430,7 +449,7 @@ pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Resul
         RouteCommand::Status { workspace } => {
             let s = client
                 .get_edge_status(GetEdgeStatusRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -457,7 +476,7 @@ pub async fn route(cmd: RouteCommand, server: &str, tier: Tier) -> anyhow::Resul
         } => {
             let p = client
                 .plan_expose(PlanExposeRequest {
-                    service_id: service,
+                    service_id: names.service(&service).await?,
                     container_port: port,
                     visibility: if internal {
                         Visibility::VISIBILITY_INTERNAL
@@ -591,13 +610,45 @@ fn parse_env(s: &str) -> anyhow::Result<Env> {
     }
 }
 
-fn env_label(e: Option<Env>) -> &'static str {
+pub(crate) fn env_label(e: Option<Env>) -> &'static str {
     match e {
         Some(Env::ENV_DEV) => "dev",
         Some(Env::ENV_STAGING) => "staging",
         Some(Env::ENV_PROD) => "prod",
         _ => "-",
     }
+}
+
+static LOCAL_OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+
+/// Read the local UTC offset; call while the process is still single-threaded.
+pub fn init_local_offset() {
+    if let Ok(o) = time::UtcOffset::current_local_offset() {
+        let _ = LOCAL_OFFSET.set(o);
+    }
+}
+
+fn local_offset() -> time::UtcOffset {
+    LOCAL_OFFSET.get().copied().unwrap_or(time::UtcOffset::UTC)
+}
+
+/// One journal entry as `2026-12-14 10:23:45.123  message`, local time, trailing
+/// newlines dropped so entries do not come out double-spaced.
+fn log_line(secs: i64, nanos: i32, message: &str, offset: time::UtcOffset) -> String {
+    let at = time::OffsetDateTime::from_unix_timestamp(secs)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH)
+        .to_offset(offset);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}  {}",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second(),
+        nanos.clamp(0, 999_999_999) / 1_000_000,
+        message.trim_end_matches(['\n', '\r'])
+    )
 }
 
 fn print_json<T: serde::Serialize>(v: &T) -> anyhow::Result<()> {
@@ -649,6 +700,7 @@ fn print_plan(p: &Plan) {
 
 pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = WorkspacesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         WorkspaceCommand::List => {
             let resp = client
@@ -682,7 +734,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Get { id } => {
             let w = client
                 .get(GetWorkspaceRequest {
-                    id,
+                    id: names.workspace(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -712,7 +764,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Ports { id } => {
             let p = client
                 .get_ports(GetPortsRequest {
-                    workspace_id: id,
+                    workspace_id: names.workspace(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -741,7 +793,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::AddEnv { id, env } => {
             let p = client
                 .plan_add_environment(PlanAddEnvironmentRequest {
-                    workspace_id: id,
+                    workspace_id: names.workspace(&id).await?,
                     environment: parse_env(&env)?.into(),
                     ..Default::default()
                 })
@@ -752,7 +804,7 @@ pub async fn workspace(cmd: WorkspaceCommand, server: &str, tier: Tier) -> anyho
         WorkspaceCommand::Delete { id, purge } => {
             let p = client
                 .plan_delete(PlanDeleteWorkspaceRequest {
-                    id,
+                    id: names.workspace(&id).await?,
                     purge,
                     ..Default::default()
                 })
@@ -831,6 +883,7 @@ pub async fn plan(cmd: PlanCommand, server: &str, tier: Tier) -> anyhow::Result<
 
 pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = ServicesClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         ServiceCommand::List { workspace, env } => {
             let environment = match env {
@@ -839,7 +892,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
             };
             let resp = client
                 .list(ListServicesRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     environment,
                     ..Default::default()
                 })
@@ -885,7 +938,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Get { id } => {
             let s = client
                 .get(GetServiceRequest {
-                    id,
+                    id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -895,7 +948,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Unit { id } => {
             let u = client
                 .get_unit(GetUnitRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -918,7 +971,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Stats { id, count } => {
             let mut stream = client
                 .stats(StatsRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
@@ -947,10 +1000,15 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 }
             }
         }
-        ServiceCommand::Logs { id, tail, follow } => {
+        ServiceCommand::Logs {
+            id,
+            tail,
+            follow,
+            raw,
+        } => {
             let mut stream = client
                 .logs(LogsRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     tail,
                     follow,
                     ..Default::default()
@@ -958,8 +1016,16 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 .await?;
             while let Some(msg) = stream.message().await? {
                 let l = msg.to_owned_message();
-                let secs = l.time.as_option().map(|t| t.seconds).unwrap_or(0);
-                println!("{secs} [{}] {}", l.priority, l.message);
+                let (secs, nanos) = l
+                    .time
+                    .as_option()
+                    .map(|t| (t.seconds, t.nanos))
+                    .unwrap_or((0, 0));
+                if raw {
+                    println!("{secs} [{}] {}", l.priority, l.message);
+                } else {
+                    println!("{}", log_line(secs, nanos, &l.message, local_offset()));
+                }
             }
         }
         ServiceCommand::Upsert {
@@ -976,9 +1042,11 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
             };
+            let workspace_id = names.workspace(&workspace).await?;
+            let project = names.project(&workspace_id, &project).await?;
             let p = client
                 .plan_upsert(PlanUpsertServiceRequest {
-                    workspace_id: workspace,
+                    workspace_id,
                     project,
                     service: svc.into(),
                     environment,
@@ -991,7 +1059,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Deploy { id } => {
             let p = client
                 .plan_deploy(PlanDeployRequest {
-                    service_id: id,
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1001,7 +1069,7 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Delete { id, purge_volumes } => {
             let p = client
                 .plan_delete(PlanDeleteServiceRequest {
-                    id,
+                    id: names.service(&id).await?,
                     purge_volumes,
                     ..Default::default()
                 })
@@ -1012,16 +1080,54 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
         ServiceCommand::Restart { id } => {
             client
                 .restart(RestartRequest {
-                    service_id: id.clone(),
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
             println!("restarted {id}");
         }
+        ServiceCommand::Exec {
+            id,
+            timeout,
+            stdin,
+            command,
+        } => {
+            use std::io::{Read, Write};
+            let mut input = Vec::new();
+            if stdin {
+                std::io::stdin().read_to_end(&mut input)?;
+            }
+            let r = client
+                .exec(ExecRequest {
+                    service_id: names.service(&id).await?,
+                    command,
+                    stdin: input,
+                    timeout_secs: timeout,
+                    ..Default::default()
+                })
+                .await?
+                .into_owned();
+            std::io::stdout().write_all(&r.stdout)?;
+            std::io::stdout().flush()?;
+            std::io::stderr().write_all(&r.stderr)?;
+            if r.truncated {
+                eprintln!("marik: output was cut at 1 MiB per stream");
+            }
+            if r.timed_out {
+                eprintln!("marik: the command was stopped by the timeout");
+            }
+            if r.exit_code != 0 {
+                std::process::exit(if (1..=255).contains(&r.exit_code) {
+                    r.exit_code
+                } else {
+                    1
+                });
+            }
+        }
         ServiceCommand::Stop { id } => {
             client
                 .stop(StopRequest {
-                    service_id: id.clone(),
+                    service_id: names.service(&id).await?,
                     ..Default::default()
                 })
                 .await?;
@@ -1033,11 +1139,12 @@ pub async fn service(cmd: ServiceCommand, server: &str, tier: Tier) -> anyhow::R
 
 pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = SecretsClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         SecretCommand::List { workspace } => {
             let resp = client
                 .list(ListSecretsRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1062,6 +1169,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
                 Some(e) => parse_env(&e)?.into(),
                 None => Env::ENV_UNSPECIFIED.into(),
             };
+            let workspace_id = names.workspace(&workspace).await?;
             use std::io::Read;
             let mut value = Vec::new();
             std::io::stdin().read_to_end(&mut value)?;
@@ -1070,7 +1178,7 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
             }
             let info = client
                 .set(SetSecretRequest {
-                    workspace_id: workspace,
+                    workspace_id,
                     name: name.clone(),
                     value: value.into(),
                     environment,
@@ -1086,11 +1194,12 @@ pub async fn secret(cmd: SecretCommand, server: &str, tier: Tier) -> anyhow::Res
 
 pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::Result<()> {
     let client = ProjectsClient::new(Client::plaintext(), config(server, tier)?);
+    let names = Resolver::new(server, tier)?;
     match cmd {
         ProjectCommand::List { workspace } => {
             let resp = client
                 .list(ListProjectsRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     ..Default::default()
                 })
                 .await?
@@ -1126,7 +1235,7 @@ pub async fn project(cmd: ProjectCommand, server: &str, tier: Tier) -> anyhow::R
         } => {
             let p = client
                 .upsert(UpsertProjectRequest {
-                    workspace_id: workspace,
+                    workspace_id: names.workspace(&workspace).await?,
                     name,
                     git_repo: repo.unwrap_or_default(),
                     git_ref,
@@ -1167,6 +1276,58 @@ mod tests {
         assert!(split_words("").unwrap().is_empty());
         assert!(split_words("'open").is_err());
         assert!(split_words("\"open").is_err());
+    }
+
+    #[test]
+    fn exec_takes_the_command_after_the_separator() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct T {
+            #[command(subcommand)]
+            c: ServiceCommand,
+        }
+        let t = T::try_parse_from([
+            "t",
+            "exec",
+            "web",
+            "--timeout",
+            "30",
+            "--",
+            "pnpm",
+            "admin:create",
+            "--email",
+            "a@b",
+        ])
+        .unwrap();
+        match t.c {
+            ServiceCommand::Exec {
+                id,
+                timeout,
+                stdin,
+                command,
+            } => {
+                assert_eq!(id, "web");
+                assert_eq!(timeout, 30);
+                assert!(!stdin);
+                assert_eq!(command, ["pnpm", "admin:create", "--email", "a@b"]);
+            }
+            _ => panic!("not exec"),
+        }
+        assert!(T::try_parse_from(["t", "exec", "web"]).is_err());
+    }
+
+    #[test]
+    fn log_lines_are_readable() {
+        let utc = time::UtcOffset::UTC;
+        assert_eq!(
+            log_line(1_792_745_707, 123_456_789, "ready\n", utc),
+            "2026-10-23 08:55:07.123  ready"
+        );
+        let plus3 = time::UtcOffset::from_hms(3, 0, 0).unwrap();
+        assert_eq!(
+            log_line(1_792_745_707, 0, "a\r\n", plus3),
+            "2026-10-23 11:55:07.000  a"
+        );
     }
 
     #[test]
