@@ -25,7 +25,7 @@ default, and changes it can read before they happen.
 Pre-release. A real seven-service project (PostgreSQL, Dragonfly and several built services)
 has been deployed from scratch on the development VM entirely through `marik`. Production use
 is not recommended yet: TLS on a public domain, backups against a cloud S3 provider and
-several clean-up paths have not been verified on a host. What works, with how well it is
+deploy keys over SSH have not been verified on a host. What works, with how well it is
 proven, is listed [below](#features); progress is on the
 [task board](https://github.com/users/kmaxxdev/projects/1).
 
@@ -126,17 +126,17 @@ implemented and covered by tests but never exercised on a host.
 |---|---|---|
 | Workspaces | system user per workspace, subuid range, linger; environments dev / staging / prod; port blocks; clean delete; services come back after a reboot | verified on a host |
 | Services | image or Dockerfile in git; build context, args, target; ports; env literals, secrets and `{{svc.url}}`-style references with credentials delivered as podman secrets; health checks with computed defaults; command; ulimits | verified on a host |
-| Deploys | plan with unit diff; commit pinned at plan time; per-project git mirror; rebuild only when inputs change, image reuse by content hash; `--rebuild`; settle rules for health and crash loops; stateful services stopped gently | verified on a host (HTTPS repositories) |
-| Deploys | "up to date, nothing to do" for unchanged services; clean-up of old images, unused secrets and restored copies' volumes | not verified |
+| Deploys | plan with unit diff; commit pinned at plan time; per-project git mirror; rebuild only when inputs change, image reuse by content hash; `--rebuild`; settle rules for health and crash loops; stateful services stopped gently | verified on a host (repositories over `file://`; HTTPS and SSH remotes not since the git mirror) |
+| Deploys | "up to date, nothing to do" for unchanged services; clean-up of old images, unused secrets and restored copies' volumes | verified on a host |
 | Deploys | deploy keys over SSH with the git mirror; CPU and memory limits | not verified |
-| Edge | public routes, domains with `--tls off` | verified on a host |
-| Edge | `--tls auto` (ACME) on a public domain, `--tls internal`, internal routes for other workspaces | not verified |
+| Edge | public routes, domains with `--tls off` and `--tls internal`, internal routes for other workspaces | verified on a host |
+| Edge | `--tls auto` (ACME) on a public domain | not verified |
 | Backups | PostgreSQL to S3-compatible storage, row counts from the dump's snapshot, manifest, verify by restore, restore to a scratch copy or in place, schedules with retention | verified on the dev VM; not against AWS S3 or R2; web section not tried |
 | Auth | users with roles, sessions, scoped tokens (human / bot), audit log, CLI tiers | verified on a host |
 | Operate | logs with follow, live stats, `service exec`, names instead of ids in the CLI, journald limits, short image names | verified on a host |
 | Web UI | workspaces, services, plans, logs, stats, routes, backups, settings | functional, no visual pass |
 
-Newest, merged on 2026-12-14 and only partly exercised on a host: variables and template env
+Newest, merged on 2026-12-14 and verified on a host once, during integration: variables and template env
 values (`marik var`, `https://${API_HOST}/v1`), `{{svc.domain}}` and `{{svc.public_url}}`,
 `depends_on`, job services, named volumes, hardening options. See
 [services](docs/services.md#compose-groundwork).

@@ -66,7 +66,8 @@ Expose card in the web UI.
 |---|---|
 | Public routes with domains, `--tls off` | ran a real project on the dev VM (a wildcard DNS name pointing at the VM) |
 | `--tls auto` on a real public domain, renewal | implemented, **not verified** on a host (#57) |
-| `--tls internal`, `--internal` routes, `--public-ip` | implemented, not verified on a host |
+| `--tls internal`, `--internal` routes | verified on the dev VM (internal CA; a route reached from a container in another workspace) |
+| `--public-ip` | implemented, not verified on a host |
 | DNS-01 and wildcard certificates | planned |
 | Blue-green and canary weights on routes (ADR-010) | planned (#24, #36) |
 

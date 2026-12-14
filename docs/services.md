@@ -184,7 +184,7 @@ from a backup is the exception: deleting it always removes its volumes and data.
 ## Compose groundwork
 
 > Slices S5–S7 of the [design note](notes/design-compose-triggers-change-detection.md),
-> merged into `main` on 2026-12-14 (`d479c1f`). Parts were exercised on the dev VM during
+> merged into `main` on 2026-12-14 (`d479c1f`). Each part was exercised once on the dev VM during
 > integration; this is the newest part of Maurice and details may still change.
 
 ### Variables and template values
