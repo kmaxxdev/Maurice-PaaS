@@ -69,8 +69,9 @@ pub fn service_from_proto(
         }
     };
     let (source_kind, image_ref, dockerfile, build_context) = match &svc.source {
-        Some(oneof::service::Source::ImageRef(r)) if !r.is_empty() => {
-            ("image", Some(r.clone()), None, None)
+        Some(oneof::service::Source::ImageRef(r)) if !r.trim().is_empty() => {
+            // Short names are stored qualified, as a build on this host would resolve them.
+            ("image", Some(maurice_core::image::qualify(r)), None, None)
         }
         Some(oneof::service::Source::DockerfilePath(p)) if !p.is_empty() => {
             // The build context is given, or the Dockerfile's directory inside the repository.

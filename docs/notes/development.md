@@ -102,6 +102,12 @@ human token; tokens for bots are created with "human" off. Every state change wr
 (Settings page or `Auth.ListAudit`). The CLI sends its tier (`marik`, `maurice`, …) in the
 `Maurice-Tier` header so the audit log shows how a change was made.
 
+Short image names resolve to Docker Hub: `host prepare` writes
+`/etc/containers/registries.conf.d/50-maurice.conf` (`unqualified-search-registries = ["docker.io"]`,
+`short-name-mode = "permissive"`), read by every workspace user, so `FROM caddy:2-alpine` builds
+without a per-user alias file. Re-run `host prepare` on an existing host to get it. A service's
+`imageRef` is stored qualified the same way (`postgres:18-alpine` → `docker.io/library/postgres:18-alpine`).
+
 Service definitions are proto JSON (`examples/*.json`): `imageRef`, `ports[]`, `env[]` with
 `literal`, `ref` (`{{postgres.url}}`) or `secretName`. Runtime options: `healthCmd` (empty = the
 default for postgres / redis-like images, `none` = off), `healthInterval`, `healthTimeout`,

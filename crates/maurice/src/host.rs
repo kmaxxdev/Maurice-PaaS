@@ -437,6 +437,7 @@ async fn prepare_host() -> anyhow::Result<()> {
     ensure_internal_addr().await?;
     install_host_edge().await?;
     configure_journald().await?;
+    configure_registries()?;
     install_panel_unit().await?;
     println!("host prepared");
     Ok(())
@@ -715,6 +716,31 @@ Compress=yes\n";
         println!("journald: limits applied (4G max, 1 month retention, rate limit per service)");
     } else {
         println!("journald: limits already in place");
+    }
+    Ok(())
+}
+
+/// Where short image names resolve, for builds (`FROM caddy:2`) and units alike.
+const REGISTRIES_DROPIN: &str = "/etc/containers/registries.conf.d/50-maurice.conf";
+
+/// Docker Hub as the only unqualified-search registry. Host-wide, so every workspace
+/// user (rootless podman reads `/etc/containers/registries.conf.d/`) and the rootful
+/// edge resolve short names the same way, including workspaces created before this
+/// file existed. With a single search registry there is nothing to choose, so no
+/// prompt; `permissive` also rules out an error when a build runs without a terminal.
+/// Short-name aliases from the distribution still take precedence.
+fn configure_registries() -> anyhow::Result<()> {
+    let conf = format!(
+        "# Installed by `maurice host prepare`: short image names resolve to Docker Hub.\n\
+unqualified-search-registries = [\"{}\"]\n\
+short-name-mode = \"permissive\"\n",
+        maurice_core::image::DEFAULT_REGISTRY
+    );
+    std::fs::create_dir_all("/etc/containers/registries.conf.d")?;
+    if write_if_different(REGISTRIES_DROPIN, &conf)? {
+        println!("registries: short image names resolve to docker.io ({REGISTRIES_DROPIN})");
+    } else {
+        println!("registries: short-name resolution already in place");
     }
     Ok(())
 }
