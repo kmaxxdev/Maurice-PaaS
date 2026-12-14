@@ -115,6 +115,7 @@ marik backup list <svc> [--all]  /  marik backup get <backup-id>   # per-table r
 marik backup verify <backup-id>                        # restore into a scratch container, compare counts with the manifest
 marik backup delete <backup-id> [--forget]             # objects from the bucket, then the row; apply in its env (prod: admin)
 marik backup restore <backup-id> --into-scratch [--name x]     # plan: new service <svc>-r<id8> with the restored database
+maurice service delete <svc>-r<id8>                    # a restored copy is disposable: its volumes and their data go too
 marik backup restore <backup-id> --in-place [--skip-safety-backup]   # destructive plan: safety backup, side db, swap
 marik backup schedule <svc> --every daily@03:30 --keep 7 [--keep-daily 30] [--no-verify]  /  --off  /  (no flag: show)
 ```

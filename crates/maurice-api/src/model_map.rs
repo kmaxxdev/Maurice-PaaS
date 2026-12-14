@@ -138,6 +138,7 @@ pub fn service_from_proto(
         ),
         build_target: non_empty(&svc.build_target).filter(|_| source_kind == "build"),
         created_at: OffsetDateTime::now_utc(),
+        restored_from: None,
     };
     let mut ports = Vec::new();
     for p in &svc.ports {
@@ -696,6 +697,7 @@ mod tests {
             "ulimits",
             "build_inputs",
             "build_target",
+            "restored_from",
         ] {
             v.as_object_mut().unwrap().remove(k);
         }
@@ -703,6 +705,7 @@ mod tests {
         assert_eq!(row.command, serde_json::json!([]));
         assert_eq!(row.build_inputs, serde_json::json!([]));
         assert_eq!(row.build_target, None);
+        assert_eq!(row.restored_from, None);
         assert_eq!(row.health_retries, None);
     }
 }

@@ -882,6 +882,20 @@ impl Agent for HostAgent {
             .map(drop)
     }
 
+    async fn remove_volume(&self, user: &UserRef, name: &str) -> Result<()> {
+        crate::validate_volume_name(name)?;
+        let exists = self
+            .run_as_user_output(user, &[], &["podman", "volume", "exists", name], b"")
+            .await?;
+        if exists.status.code() == Some(1) {
+            return Ok(());
+        }
+        // No --force: that would also remove containers still using the volume.
+        self.run_as_user_with_stdin(user, &["podman", "volume", "rm", name], b"")
+            .await
+            .map(drop)
+    }
+
     async fn list_secrets(&self, user: &UserRef) -> Result<Vec<String>> {
         let out = self
             .run_as_user_with_stdin(

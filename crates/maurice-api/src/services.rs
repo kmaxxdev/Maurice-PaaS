@@ -147,6 +147,9 @@ pub enum PlanPayload {
         unit: String,
         unit_files: Vec<String>,
         purge_volumes: bool,
+        /// Podman volumes removed with their data (restored copies only).
+        #[serde(default)]
+        volumes: Vec<String>,
     },
     /// Expose, unexpose, add or remove a domain; both edges follow.
     EdgeChange {
@@ -1990,17 +1993,26 @@ impl Services for ServicesSvc {
                 destructive: true,
             },
         ];
-        if req.purge_volumes {
+        let policy = volume_policy(req.purge_volumes, full.service.restored_from);
+        let mut volumes = Vec::new();
+        if policy != VolumePolicy::Keep {
             for v in maurice_quadlet::render_volumes(t.env, core_svc) {
+                let data = if policy == VolumePolicy::UnitsAndData {
+                    "podman volume and its data removed too: a restored copy is disposable"
+                } else {
+                    "volume data stays on disk"
+                };
                 changes.push(StoredChange {
                     kind: "remove_unit".into(),
-                    target: format!(
-                        "{}/{} (volume data stays on disk)",
-                        loaded.ws.unix_user, v.file_name
-                    ),
+                    target: format!("{}/{} ({data})", loaded.ws.unix_user, v.file_name),
                     diff: String::new(),
                     destructive: true,
                 });
+                if policy == VolumePolicy::UnitsAndData
+                    && let Some(name) = v.file_name.strip_suffix(".volume")
+                {
+                    volumes.push(name.to_string());
+                }
                 unit_files.push(v.file_name);
             }
         }
@@ -2010,7 +2022,8 @@ impl Services for ServicesSvc {
             service_id: full.service.id,
             unit,
             unit_files,
-            purge_volumes: req.purge_volumes,
+            purge_volumes: policy != VolumePolicy::Keep,
+            volumes,
         };
         Response::ok(store_plan(&self.state, &p, loaded.ws.id, payload, changes, vec![]).await?)
     }
@@ -2490,6 +2503,25 @@ fn event(i: usize, status: apply_event::Status, detail: impl Into<String>) -> Ap
         status: status.into(),
         detail: detail.into(),
         ..Default::default()
+    }
+}
+
+/// What deleting a service does with its named volumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VolumePolicy {
+    /// Units and data stay (the default for ordinary services).
+    Keep,
+    /// `--purge-volumes`: the `.volume` units go, the data stays on disk.
+    UnitsOnly,
+    /// A scratch copy restored from a backup is disposable: units and podman volumes go.
+    UnitsAndData,
+}
+
+pub(crate) fn volume_policy(purge_requested: bool, restored_from: Option<Uuid>) -> VolumePolicy {
+    match (restored_from, purge_requested) {
+        (Some(_), _) => VolumePolicy::UnitsAndData,
+        (None, true) => VolumePolicy::UnitsOnly,
+        (None, false) => VolumePolicy::Keep,
     }
 }
 
@@ -3010,6 +3042,7 @@ pub(crate) async fn execute(
             unit,
             unit_files,
             purge_volumes: _,
+            volumes,
         } => {
             let ws = state
                 .store
@@ -3032,6 +3065,12 @@ pub(crate) async fn execute(
                 events.push(event(i + 1, DONE, f.clone()));
             }
             state.agent.daemon_reload(&user).await?;
+            for v in &volumes {
+                let i = unit_files.len() + 1;
+                events.push(event(i, STARTED, format!("removing volume {v}")));
+                state.agent.remove_volume(&user, v).await?;
+                events.push(event(i, DONE, format!("volume {v} removed")));
+            }
             // A schedule of the deleted service would only fire into an error.
             if let Some(stem) = unit.strip_suffix(".service")
                 && let Err(e) = crate::backups::remove_schedule_units(state, &user, stem).await
@@ -3228,7 +3267,7 @@ impl Plans for PlansSvc {
 
 #[cfg(test)]
 mod tests {
-    use super::upsert_image;
+    use super::{VolumePolicy, upsert_image, volume_policy};
     use maurice_core::{HealthTiming, Resources, Service, ServiceKind, Source};
     use maurice_db::DeploymentRow;
     use time::OffsetDateTime;
@@ -3275,6 +3314,15 @@ mod tests {
             build_reused: None,
             base_digests: None,
         }
+    }
+
+    #[test]
+    fn restored_copies_lose_their_volumes_ordinary_services_keep_them() {
+        let backup = Some(Uuid::now_v7());
+        assert_eq!(volume_policy(false, backup), VolumePolicy::UnitsAndData);
+        assert_eq!(volume_policy(true, backup), VolumePolicy::UnitsAndData);
+        assert_eq!(volume_policy(true, None), VolumePolicy::UnitsOnly);
+        assert_eq!(volume_policy(false, None), VolumePolicy::Keep);
     }
 
     #[test]

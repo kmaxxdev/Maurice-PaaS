@@ -1210,6 +1210,8 @@ async fn plan_scratch(
     service.id = new_id;
     service.name = name.clone();
     service.created_at = OffsetDateTime::now_utc();
+    // Marks the copy as disposable: deleting it removes its volumes too.
+    service.restored_from = Some(row.id);
     // Pin the image the source runs now (what the dump came from, usually).
     service.image_ref = Some(subj.image.clone());
     let ports: Vec<maurice_db::PortRow> = subj

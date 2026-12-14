@@ -110,6 +110,8 @@ pub enum ServiceCommand {
     /// Plan deleting a service. Destructive.
     Delete {
         id: String,
+        /// Also remove the service's .volume units (the data stays on disk). A scratch
+        /// copy restored from a backup always loses its volumes and their data.
         #[arg(long)]
         purge_volumes: bool,
     },

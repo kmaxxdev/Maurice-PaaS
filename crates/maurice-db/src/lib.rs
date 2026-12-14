@@ -295,6 +295,9 @@ pub struct ServiceRow {
     #[serde(default)]
     pub build_target: Option<String>,
     pub created_at: OffsetDateTime,
+    /// Backup a scratch copy was restored from (0007); such a service is disposable.
+    #[serde(default)]
+    pub restored_from: Option<Uuid>,
 }
 
 fn empty_array() -> serde_json::Value {
@@ -550,14 +553,16 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
             "insert into services (id, environment_id, project_id, name, kind, source_kind, image_ref, dockerfile, build_context, build_args, cpu, memory_bytes, isolated, health_cmd,
-               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+               health_interval, health_timeout, health_retries, health_start_period, command, ulimits, created_at, build_inputs, build_target, restored_from)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
              on conflict (id) do update set project_id = excluded.project_id, kind = excluded.kind, source_kind = excluded.source_kind, image_ref = excluded.image_ref,
                dockerfile = excluded.dockerfile, build_context = excluded.build_context, build_args = excluded.build_args, cpu = excluded.cpu, memory_bytes = excluded.memory_bytes,
                isolated = excluded.isolated, health_cmd = excluded.health_cmd, health_interval = excluded.health_interval,
                health_timeout = excluded.health_timeout, health_retries = excluded.health_retries,
                health_start_period = excluded.health_start_period, command = excluded.command, ulimits = excluded.ulimits,
                build_inputs = excluded.build_inputs, build_target = excluded.build_target",
+            // `restored_from` is set once, when the scratch copy is created; an upsert
+            // of the copy later keeps it.
         )
         .bind(s.id)
         .bind(s.environment_id)
@@ -582,6 +587,7 @@ impl Store {
         .bind(s.created_at)
         .bind(&s.build_inputs)
         .bind(&s.build_target)
+        .bind(s.restored_from)
         .execute(&mut *tx)
         .await?;
         sqlx::query("delete from ports where service_id = $1")

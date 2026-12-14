@@ -93,6 +93,13 @@ pub trait Agent: Send + Sync {
         Ok(vec![])
     }
 
+    // --- podman volumes of that user ---
+    /// Remove a named volume and its data; a volume that does not exist is not an
+    /// error, one that a container still uses is.
+    async fn remove_volume(&self, _user: &UserRef, _name: &str) -> Result<()> {
+        Ok(())
+    }
+
     // --- journal of one unit of that user, newest last ---
     /// `since_unix` drops lines older than that moment; system uids get reused, so a new
     /// workspace must not see the journal of a previous owner of its uid.
@@ -320,6 +327,21 @@ pub fn validate_host_path(path: &str) -> Result<()> {
 }
 
 /// Container names the panel execs into: DNS-label-like.
+/// A podman volume name as Maurice renders them (`<env>-<service>-<source>`).
+pub fn validate_volume_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with(['-', '.'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(AgentError::Refused(format!("invalid volume name '{name}'")))
+    }
+}
+
 pub fn validate_container_name(name: &str) -> Result<()> {
     let ok = !name.is_empty()
         && name.len() <= 63
@@ -656,6 +678,10 @@ pub enum Op {
         user: String,
         name: String,
     },
+    RemoveVolume {
+        user: String,
+        name: String,
+    },
     BuildImage {
         user: String,
         repo: String,
@@ -881,6 +907,13 @@ impl Agent for DryRunAgent {
     }
     async fn remove_secret(&self, user: &UserRef, name: &str) -> Result<()> {
         self.record(Op::RemoveSecret {
+            user: user.name.clone(),
+            name: name.into(),
+        });
+        Ok(())
+    }
+    async fn remove_volume(&self, user: &UserRef, name: &str) -> Result<()> {
+        self.record(Op::RemoveVolume {
             user: user.name.clone(),
             name: name.into(),
         });
